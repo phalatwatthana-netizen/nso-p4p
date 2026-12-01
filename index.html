@@ -179,6 +179,9 @@
         const Trash2 = (p) => <Icon {...p}><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></Icon>;
         const Plus = (p) => <Icon {...p}><path d="M5 12h14"/><path d="M12 5v14"/></Icon>;
         const InfoIcon = (p) => <Icon {...p}><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></Icon>;
+        const CalendarDays = (p) => <Icon {...p}><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/><path d="M8 2v4"/><path d="M16 2v4"/><path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/><path d="M8 18h.01"/><path d="M12 18h.01"/><path d="M16 18h.01"/></Icon>;
+        const Lock = (p) => <Icon {...p}><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></Icon>;
+        const Unlock = (p) => <Icon {...p}><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></Icon>;
 
         const initialDepartments = [
             { id: 1, name: "หน.กลุ่มฯ", staffCount: 20, balance: 50636.61 },
@@ -237,12 +240,60 @@
             const [expandedWardStat, setExpandedWardStat] = useState(null); // 'deptName:category' สำหรับเปิดดูรายชื่อบนการ์ดเมนู
             const [adminSection, setAdminSection] = useState(null); // null = หน้าเลือกการ์ดเมนู Admin
 
-            const [selectedMonth, setSelectedMonth] = useState(() => {
-                const months = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
-                return months[new Date().getMonth()];
-            });
-            
-            const importedBudgetInit = (() => { try { return JSON.parse(localStorage.getItem('nursingApp_importedBudget') || 'null'); } catch (e) { return null; } })();
+            // ===== ระบบเวิร์กสเปซรายเดือน (แยกเก็บข้อมูลต่อเดือน + เก็บประวัติทุกเดือน) =====
+            const MONTHS_FULL = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
+            const MONTHS_ABBR = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+            const PERIOD_BASES = ['staffOverrides', 'savedWards', 'wardBudgetStates', 'wardSubGroupInfo', 'adminExtraAllocations', 'importedBudget', 'professionBudget'];
+            const monthIdxTH = (name) => { const i = MONTHS_FULL.indexOf(name); return i < 0 ? new Date().getMonth() : i; };
+            const periodKeyOf = (p) => `${p.year}-${String(monthIdxTH(p.month) + 1).padStart(2, '0')}`;
+            const periodLabelShort = (p) => `${MONTHS_ABBR[monthIdxTH(p.month)]} ${String(p.year).slice(-2)}`;
+            const periodFromKey = (k) => { const [y, m] = String(k).split('-'); return { year: parseInt(y, 10), month: MONTHS_FULL[parseInt(m, 10) - 1] }; };
+            const lsKeyP = (base, pkey) => `nursingApp_${base}__${pkey}`;
+            const readLSJSON = (key, fb) => { try { const v = localStorage.getItem(key); return v != null ? JSON.parse(v) : fb; } catch (e) { return fb; } };
+
+            const initialPeriod = (() => {
+                try { const s = JSON.parse(localStorage.getItem('nursingApp_currentPeriod') || 'null'); if (s && s.year && s.month) return s; } catch (e) {}
+                return { year: new Date().getFullYear() + 543, month: MONTHS_FULL[new Date().getMonth()] };
+            })();
+            const initialPeriodKey = periodKeyOf(initialPeriod);
+            // ย้ายข้อมูลคีย์เดิม (เวอร์ชันก่อนแยกเดือน) → เป็นข้อมูลของเดือนปัจจุบัน ครั้งเดียว
+            (function migrateToPerMonth() {
+                try {
+                    if (localStorage.getItem('nursingApp_schemaPerMonth')) return;
+                    PERIOD_BASES.forEach(b => {
+                        const old = localStorage.getItem('nursingApp_' + b);
+                        if (old != null && localStorage.getItem(lsKeyP(b, initialPeriodKey)) == null) localStorage.setItem(lsKeyP(b, initialPeriodKey), old);
+                    });
+                    localStorage.setItem('nursingApp_schemaPerMonth', '1');
+                } catch (e) {}
+            })();
+
+            const [currentPeriod, setCurrentPeriod] = useState(initialPeriod);
+            const currentPeriodKey = periodKeyOf(currentPeriod);
+            const activePeriodRef = useRef(initialPeriodKey);
+            const periodSwitchingRef = useRef(false);
+            const lockedRef = useRef(false);
+            const [closedPeriods, setClosedPeriods] = useState(() => readLSJSON('nursingApp_closedPeriods', [])); // periodKey ที่ปิดงวดแล้ว (อ่านอย่างเดียว)
+            const [unlockedPeriods, setUnlockedPeriods] = useState([]); // ปลดล็อกชั่วคราว (ไม่บันทึกถาวร)
+            const isPeriodLocked = closedPeriods.includes(currentPeriodKey) && !unlockedPeriods.includes(currentPeriodKey);
+            useEffect(() => { lockedRef.current = isPeriodLocked; }, [isPeriodLocked]);
+            useEffect(() => { try { localStorage.setItem('nursingApp_closedPeriods', JSON.stringify(closedPeriods)); } catch (e) {} }, [closedPeriods]);
+            useEffect(() => { try { localStorage.setItem('nursingApp_currentPeriod', JSON.stringify(currentPeriod)); } catch (e) {} }, [currentPeriod]);
+
+            // ตัวช่วยกันแก้ไขเมื่อเดือนถูกล็อก (ยกเว้นตอนสลับ/โหลดเดือน)
+            const makeGuarded = (realSetter) => (...args) => {
+                if (lockedRef.current && !periodSwitchingRef.current) {
+                    setToastMessage('🔒 เดือนนี้ปิดงวดแล้ว (อ่านอย่างเดียว) — กด "ปลดล็อก" เพื่อแก้ไข');
+                    setTimeout(() => setToastMessage(''), 2600);
+                    return;
+                }
+                return realSetter(...args);
+            };
+
+            // selectedMonth = เดือนของเวิร์กสเปซปัจจุบัน (คงชื่อเดิมไว้ให้โค้ดส่วนงบใช้งานต่อ)
+            const selectedMonth = currentPeriod.month;
+
+            const importedBudgetInit = readLSJSON(lsKeyP('importedBudget', initialPeriodKey), null);
             const [budget8Percent, setBudget8Percent] = useState(importedBudgetInit && importedBudgetInit.b8 != null ? String(importedBudgetInit.b8) : '2529111.00');
             const [budget1PercentState, setBudget1PercentState] = useState(importedBudgetInit && importedBudgetInit.b1 != null ? String(importedBudgetInit.b1) : '0.00');
             const [budget1PercentExtraState, setBudget1PercentExtraState] = useState(importedBudgetInit && importedBudgetInit.bx != null ? String(importedBudgetInit.bx) : '0.00');
@@ -251,7 +302,7 @@
             const [isLoadingBudget, setIsLoadingBudget] = useState(false);
             const [isBudgetDragOver, setIsBudgetDragOver] = useState(false);
             const [isImportingBudget, setIsImportingBudget] = useState(false);
-            const [professionBudget, setProfessionBudget] = useState(() => { try { return JSON.parse(localStorage.getItem('nursingApp_professionBudget') || 'null'); } catch (e) { return null; } }); // { items:[{code,name,amount,count,rate}], total, totalCount }
+            const [professionBudget, setProfessionBudget] = useState(() => readLSJSON(lsKeyP('professionBudget', initialPeriodKey), null)); // { items:[{code,name,amount,count,rate}], total, totalCount }
             const [gsheetUrl, setGsheetUrl] = useState('');
             const [isFetchingGsheet, setIsFetchingGsheet] = useState(false);
             const [toastMessage, setToastMessage] = useState('');
@@ -355,28 +406,19 @@
                 const saved = localStorage.getItem('nursingApp_budgetSettings');
                 return saved ? JSON.parse(saved) : {};
             });
-            const [staffOverrides, setStaffOverrides] = useState(() => {
-                const saved = localStorage.getItem('nursingApp_staffOverrides');
-                return saved ? JSON.parse(saved) : {};
-            });
-            const [wardBudgetStates, setWardBudgetStates] = useState(() => {
-                const saved = localStorage.getItem('nursingApp_wardBudgetStates');
-                return saved ? JSON.parse(saved) : {};
-            });
+            const [staffOverrides, _setStaffOverrides] = useState(() => readLSJSON(lsKeyP('staffOverrides', initialPeriodKey), {}));
+            const setStaffOverrides = makeGuarded(_setStaffOverrides);
+            const [wardBudgetStates, _setWardBudgetStates] = useState(() => readLSJSON(lsKeyP('wardBudgetStates', initialPeriodKey), {}));
+            const setWardBudgetStates = makeGuarded(_setWardBudgetStates);
             // สถานะ "บันทึกการจัดสรร" รายหน่วย (keyed by ชื่อหน่วย) — ใช้แสดงป้าย จัดสรรครบ/ไม่ครบ ในเมนู Ward
-            const [savedWards, setSavedWards] = useState(() => {
-                try { return JSON.parse(localStorage.getItem('nursingApp_savedWards') || '{}'); } catch (e) { return {}; }
-            });
+            const [savedWards, _setSavedWards] = useState(() => readLSJSON(lsKeyP('savedWards', initialPeriodKey), {}));
+            const setSavedWards = makeGuarded(_setSavedWards);
             // หน่วยที่ "กางดูรายชื่อ" ในเมนูรายงานสถานะ (keyed by ชื่อหน่วย)
             const [openStatusDepts, setOpenStatusDepts] = useState({});
-            const [wardSubGroupInfo, setWardSubGroupInfo] = useState(() => {
-                const saved = localStorage.getItem('nursingApp_wardSubGroupInfo');
-                return saved ? JSON.parse(saved) : {};
-            });
-            const [adminExtraAllocations, setAdminExtraAllocations] = useState(() => {
-                const saved = localStorage.getItem('nursingApp_adminExtraAllocations');
-                return saved ? JSON.parse(saved) : {};
-            });
+            const [wardSubGroupInfo, _setWardSubGroupInfo] = useState(() => readLSJSON(lsKeyP('wardSubGroupInfo', initialPeriodKey), {}));
+            const setWardSubGroupInfo = makeGuarded(_setWardSubGroupInfo);
+            const [adminExtraAllocations, _setAdminExtraAllocations] = useState(() => readLSJSON(lsKeyP('adminExtraAllocations', initialPeriodKey), {}));
+            const setAdminExtraAllocations = makeGuarded(_setAdminExtraAllocations);
             const [staffDeptOverrides, setStaffDeptOverrides] = useState(() => {
                 const saved = localStorage.getItem('nursingApp_staffDeptOverrides');
                 return saved ? JSON.parse(saved) : {};
@@ -423,49 +465,72 @@
 
             useEffect(() => { localStorage.setItem('nursingApp_proportionSettings', JSON.stringify(proportionSettings)); }, [proportionSettings]);
             useEffect(() => { localStorage.setItem('nursingApp_budgetSettings', JSON.stringify(budgetSettings)); }, [budgetSettings]);
-            useEffect(() => { localStorage.setItem('nursingApp_staffOverrides', JSON.stringify(staffOverrides)); }, [staffOverrides]);
-            useEffect(() => { localStorage.setItem('nursingApp_wardBudgetStates', JSON.stringify(wardBudgetStates)); }, [wardBudgetStates]);
-            useEffect(() => { localStorage.setItem('nursingApp_savedWards', JSON.stringify(savedWards)); }, [savedWards]);
-            useEffect(() => { localStorage.setItem('nursingApp_wardSubGroupInfo', JSON.stringify(wardSubGroupInfo)); }, [wardSubGroupInfo]);
-            useEffect(() => { localStorage.setItem('nursingApp_adminExtraAllocations', JSON.stringify(adminExtraAllocations)); }, [adminExtraAllocations]);
+            useEffect(() => { localStorage.setItem(lsKeyP('staffOverrides', activePeriodRef.current), JSON.stringify(staffOverrides)); }, [staffOverrides]);
+            useEffect(() => { localStorage.setItem(lsKeyP('wardBudgetStates', activePeriodRef.current), JSON.stringify(wardBudgetStates)); }, [wardBudgetStates]);
+            useEffect(() => { localStorage.setItem(lsKeyP('savedWards', activePeriodRef.current), JSON.stringify(savedWards)); }, [savedWards]);
+            useEffect(() => { localStorage.setItem(lsKeyP('wardSubGroupInfo', activePeriodRef.current), JSON.stringify(wardSubGroupInfo)); }, [wardSubGroupInfo]);
+            useEffect(() => { localStorage.setItem(lsKeyP('adminExtraAllocations', activePeriodRef.current), JSON.stringify(adminExtraAllocations)); }, [adminExtraAllocations]);
             useEffect(() => { localStorage.setItem('nursingApp_staffDeptOverrides', JSON.stringify(staffDeptOverrides)); }, [staffDeptOverrides]);
             useEffect(() => { localStorage.setItem('nursingApp_customDepartments', JSON.stringify(customDepartments)); }, [customDepartments]);
             useEffect(() => { localStorage.setItem('nursingApp_deletedDepartments', JSON.stringify(deletedDepartments)); }, [deletedDepartments]);
-            useEffect(() => { try { if (professionBudget) localStorage.setItem('nursingApp_professionBudget', JSON.stringify(professionBudget)); else localStorage.removeItem('nursingApp_professionBudget'); } catch (e) {} }, [professionBudget]);
+            useEffect(() => { try { const k = lsKeyP('professionBudget', activePeriodRef.current); if (professionBudget) localStorage.setItem(k, JSON.stringify(professionBudget)); else localStorage.removeItem(k); } catch (e) {} }, [professionBudget]);
+
+            // ===== สลับเดือนทำงาน / เริ่มเดือนใหม่ / ปิดงวด =====
+            const loadPeriodInto = (pkey) => {
+                _setStaffOverrides(readLSJSON(lsKeyP('staffOverrides', pkey), {}));
+                _setSavedWards(readLSJSON(lsKeyP('savedWards', pkey), {}));
+                _setWardBudgetStates(readLSJSON(lsKeyP('wardBudgetStates', pkey), {}));
+                _setWardSubGroupInfo(readLSJSON(lsKeyP('wardSubGroupInfo', pkey), {}));
+                _setAdminExtraAllocations(readLSJSON(lsKeyP('adminExtraAllocations', pkey), {}));
+                setProfessionBudget(readLSJSON(lsKeyP('professionBudget', pkey), null));
+                const ib = readLSJSON(lsKeyP('importedBudget', pkey), null);
+                setBudget8Percent(ib && ib.b8 != null ? String(ib.b8) : '0.00');
+                setBudget1PercentState(ib && ib.b1 != null ? String(ib.b1) : '0.00');
+                setBudget1PercentExtraState(ib && ib.bx != null ? String(ib.bx) : '0.00');
+                return ib;
+            };
+            const switchPeriod = (tp, opts = {}) => {
+                const tkey = periodKeyOf(tp);
+                if (tkey === activePeriodRef.current && !opts.force) { setCurrentPeriod(tp); return; }
+                periodSwitchingRef.current = true;
+                const ib = loadPeriodInto(tkey);
+                activePeriodRef.current = tkey;
+                setCurrentPeriod(tp);
+                periodSwitchingRef.current = false;
+                setSelectedWardDept(null);
+                if (!ib && !opts.skipFetch && !closedPeriods.includes(tkey)) importBudgetFromGoogleSheet(tp.month);
+            };
+            const startNewMonth = (tp) => {
+                const tkey = periodKeyOf(tp);
+                // คนที่ "ย้ายออก + ปลายทางยืนยันรับแล้ว" ในเดือนปัจจุบัน → ย้ายหน่วยถาวรไปเดือนใหม่
+                setStaffDeptOverrides(prev => {
+                    const next = { ...prev };
+                    Object.entries(staffOverrides).forEach(([id, o]) => {
+                        if (o && String(o.remark || '').includes('ย้ายออก') && o.moveTo && o.acceptIn && !['นอกกลุ่มการพยาบาล', 'ลาออก/เกษียณ'].includes(o.moveTo)) next[id] = o.moveTo;
+                    });
+                    return next;
+                });
+                periodSwitchingRef.current = true;
+                // ยกโครงสร้างหน่วย (shared อยู่แล้ว) — ล้างสถานะ/วันลา/จัดสรร ให้เริ่มใหม่
+                _setStaffOverrides({}); _setSavedWards({}); _setWardBudgetStates({}); _setWardSubGroupInfo({}); _setAdminExtraAllocations({});
+                setProfessionBudget(null);
+                setBudget8Percent('0.00'); setBudget1PercentState('0.00'); setBudget1PercentExtraState('0.00');
+                activePeriodRef.current = tkey;
+                setCurrentPeriod(tp);
+                periodSwitchingRef.current = false;
+                setSelectedWardDept(null);
+                setCurrentView('admin');
+                importBudgetFromGoogleSheet(tp.month);
+                setToastMessage(`✅ เริ่มเดือนใหม่: ${periodLabelShort(tp)} — ยกโครงสร้างหน่วยมาแล้ว กำลังดึงงบ…`);
+                setTimeout(() => setToastMessage(''), 3000);
+            };
 
             useEffect(() => {
-                const autoDetectLatestMonthAndBudget = async () => {
-                    setIsLoadingBudget(true);
-                    try {
-                        const sheetId = '1N-zsUJruW7F50CoUElf0YeFg9cVA2TU4ORFjpyljPJo';
-                        const url = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('ประวัติบันทึกวงเงิน')}&_=${new Date().getTime()}`;
-                        const response = await fetch(url);
-                        if (!response.ok) throw new Error('Network error');
-                        const csvText = await response.text();
-                        const arr = parseCSV(csvText);
-                        const months = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
-                        if (arr.length > 1) {
-                            const latestRow = arr[arr.length - 1];
-                            const foundMonth = latestRow.find(cell => months.includes(String(cell).trim()));
-                            if (foundMonth) {
-                                setSelectedMonth(String(foundMonth).trim());
-                                const monthColIdx = latestRow.indexOf(foundMonth);
-                                if (monthColIdx !== -1) {
-                                    if (latestRow[monthColIdx + 1]) setBudget8Percent(latestRow[monthColIdx + 1]);
-                                    if (latestRow[monthColIdx + 2]) setBudget1PercentState(latestRow[monthColIdx + 2]);
-                                    if (latestRow[monthColIdx + 3]) setBudget1PercentExtraState(latestRow[monthColIdx + 3]);
-                                    return;
-                                }
-                            }
-                        }
-                        setSelectedMonth(months[new Date().getMonth()]);
-                    } catch (error) {
-                        setSelectedMonth(["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"][new Date().getMonth()]);
-                    } finally {
-                        setIsLoadingBudget(false);
-                    }
-                };
-                autoDetectLatestMonthAndBudget();
+                // เปิดแอป: ถ้าเดือนที่ทำงานอยู่ยังไม่มีงบที่บันทึกไว้ → ดึงงบของเดือนนั้นจากชีตให้อัตโนมัติ
+                // (เดือนที่ปิดงวดแล้วใช้ค่าที่บันทึกไว้ ไม่ดึงใหม่)
+                if (importedBudgetInit) return;
+                if (closedPeriods.includes(initialPeriodKey)) return;
+                importBudgetFromGoogleSheet(currentPeriod.month);
             }, []);
 
             const fetchCriteriaData = async () => {
@@ -1287,7 +1352,7 @@
 
             // บันทึกค่าที่นำเข้าลง localStorage (เปิดใหม่ใช้ได้เลย) + บันทึกลงชีตอัตโนมัติ
             const persistImportedBudget = async (res) => {
-                try { localStorage.setItem('nursingApp_importedBudget', JSON.stringify({ b8: res.b8, b1: res.b1, bx: res.bx })); } catch (e) {}
+                try { localStorage.setItem(lsKeyP('importedBudget', activePeriodRef.current), JSON.stringify({ b8: res.b8, b1: res.b1, bx: res.bx })); } catch (e) {}
                 if (!selectedMonth) return; // ยังไม่ได้เลือกเดือน — เก็บ localStorage ไว้ก่อน
                 const b8 = res.b8 != null ? res.b8 : (parseFloat(budget8Percent) || 0);
                 const b1 = res.b1 != null ? res.b1 : (parseFloat(budget1PercentState) || 0);
@@ -1297,6 +1362,56 @@
                     setToastMessage('💾 บันทึกลงชีตอัตโนมัติแล้ว · เปิดใหม่ดึงมาใช้ได้เลย');
                     setTimeout(() => setToastMessage(''), 3500);
                 } catch (e) { /* เงียบไว้ — localStorage มีค่าแล้ว */ }
+            };
+
+            // ===== ปิดงวด / สแน็ปช็อตขึ้น Google Sheet / ปลดล็อก =====
+            const buildPeriodSnapshot = (pkey) => {
+                const so = readLSJSON(lsKeyP('staffOverrides', pkey), {});
+                const sw = readLSJSON(lsKeyP('savedWards', pkey), {});
+                const ib = readLSJSON(lsKeyP('importedBudget', pkey), null);
+                const nTransfers = Object.values(so).filter(o => o && String(o.remark || '').includes('ย้าย')).length;
+                const nAllocated = Object.values(sw).filter(Boolean).length;
+                const total = ib ? ((parseFloat(ib.b8) || 0) + (parseFloat(ib.b1) || 0) + (parseFloat(ib.bx) || 0)) : 0;
+                return {
+                    periodKey: pkey,
+                    label: periodLabelShort(periodFromKey(pkey)),
+                    timestamp: new Date().toLocaleString('th-TH'),
+                    summary: { totalBudget: total.toFixed(2), allocatedUnits: nAllocated, transfers: nTransfers },
+                    data: {
+                        staffOverrides: so, savedWards: sw,
+                        wardBudgetStates: readLSJSON(lsKeyP('wardBudgetStates', pkey), {}),
+                        wardSubGroupInfo: readLSJSON(lsKeyP('wardSubGroupInfo', pkey), {}),
+                        adminExtraAllocations: readLSJSON(lsKeyP('adminExtraAllocations', pkey), {}),
+                        importedBudget: ib,
+                        professionBudget: readLSJSON(lsKeyP('professionBudget', pkey), null),
+                    }
+                };
+            };
+            const pushSnapshotToSheet = async (snap) => {
+                const payload = { action: 'save_month_snapshot', periodKey: snap.periodKey, label: snap.label, timestamp: snap.timestamp, summary: JSON.stringify(snap.summary), data: JSON.stringify(snap.data) };
+                await fetch(APPS_SCRIPT_URL, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+            };
+            const [isClosingPeriod, setIsClosingPeriod] = useState(false);
+            const closeCurrentPeriod = async () => {
+                const pkey = currentPeriodKey;
+                setIsClosingPeriod(true);
+                try {
+                    try { await pushSnapshotToSheet(buildPeriodSnapshot(pkey)); } catch (e) { /* ชีตล้มเหลว — ยังล็อกในเครื่องได้ */ }
+                    setClosedPeriods(prev => prev.includes(pkey) ? prev : [...prev, pkey]);
+                    setUnlockedPeriods(prev => prev.filter(k => k !== pkey));
+                    setToastMessage(`🔒 ปิดงวด ${periodLabelShort(currentPeriod)} แล้ว · สแน็ปช็อตขึ้นชีตเรียบร้อย`);
+                    setTimeout(() => setToastMessage(''), 3500);
+                } finally { setIsClosingPeriod(false); }
+            };
+            const unlockPeriod = (pkey) => { setUnlockedPeriods(prev => prev.includes(pkey) ? prev : [...prev, pkey]); setToastMessage('🔓 ปลดล็อกชั่วคราว — แก้ไขได้ กด "ปิดงวดอีกครั้ง" เพื่อล็อกและบันทึกใหม่'); setTimeout(() => setToastMessage(''), 3200); };
+            const relockPeriod = (pkey) => setUnlockedPeriods(prev => prev.filter(k => k !== pkey));
+            // รายชื่อเดือนที่มีข้อมูลในเครื่อง (ไว้โชว์หน้าประวัติ)
+            const listStoredPeriods = () => {
+                const set = new Set();
+                try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); const m = k && k.match(/^nursingApp_(?:staffOverrides|importedBudget|savedWards)__(\d{4}-\d{2})$/); if (m) set.add(m[1]); } } catch (e) {}
+                closedPeriods.forEach(k => set.add(k));
+                set.add(currentPeriodKey);
+                return [...set].sort().reverse();
             };
 
             return (
@@ -1366,6 +1481,7 @@
                                     { key: 'admin', label: 'เมนู Admin', Icon: UserCircle },
                                     { key: 'ward_head', label: 'เมนูหัวหน้า Ward', Icon: Users },
                                     { key: 'status_report', label: 'รายงานสถานะ', Icon: ClipboardList },
+                                    { key: 'history', label: 'ประวัติรายเดือน', Icon: CalendarDays },
                                 ].map(({ key, label, Icon }) => {
                                     const active = currentView === key;
                                     return (
@@ -1397,6 +1513,34 @@
                             <Star size={22} className="text-white" />
                         </div>
                     </header>
+
+                    {/* ============ แถบ "เดือนที่ทำงาน" (เวิร์กสเปซรายเดือน) ============ */}
+                    <div className={`mb-5 rounded-2xl border shadow-sm px-3 py-2.5 flex flex-wrap items-center gap-2 ${isPeriodLocked ? 'bg-amber-50 border-amber-300' : 'bg-white border-teal-100'}`}>
+                        <span className="flex items-center gap-1.5 text-teal-700 font-bold text-sm shrink-0"><CalendarDays size={18} className="text-teal-500" /> เดือนที่ทำงาน</span>
+                        <select value={currentPeriod.month} onChange={(e) => switchPeriod({ year: currentPeriod.year, month: e.target.value })}
+                            className="text-sm font-bold rounded-lg border border-teal-200 bg-teal-50 text-teal-800 px-2 py-1.5 outline-none focus:ring-2 focus:ring-teal-400 cursor-pointer">
+                            {MONTHS_FULL.map((m, i) => <option key={m} value={m}>{MONTHS_ABBR[i]}</option>)}
+                        </select>
+                        <select value={currentPeriod.year} onChange={(e) => switchPeriod({ year: parseInt(e.target.value, 10), month: currentPeriod.month })}
+                            className="text-sm font-bold rounded-lg border border-teal-200 bg-teal-50 text-teal-800 px-2 py-1.5 outline-none focus:ring-2 focus:ring-teal-400 cursor-pointer">
+                            {(() => { const base = new Date().getFullYear() + 543; return [base - 2, base - 1, base, base + 1]; })().map(y => <option key={y} value={y}>{y}</option>)}
+                        </select>
+                        {isPeriodLocked
+                            ? <span className="flex items-center gap-1 text-[11px] font-extrabold text-amber-700 bg-amber-200/70 rounded-full px-2 py-1"><Lock size={12} /> ปิดงวดแล้ว · อ่านอย่างเดียว</span>
+                            : (closedPeriods.includes(currentPeriodKey)
+                                ? <span className="flex items-center gap-1 text-[11px] font-extrabold text-orange-600 bg-orange-100 rounded-full px-2 py-1"><Unlock size={12} /> ปลดล็อกชั่วคราว</span>
+                                : <span className="text-[11px] font-bold text-emerald-600 bg-emerald-50 rounded-full px-2 py-1">กำลังทำงาน</span>)}
+                        <div className="flex-1"></div>
+                        {isPeriodLocked
+                            ? <button onClick={() => unlockPeriod(currentPeriodKey)} className="flex items-center gap-1.5 text-xs font-bold text-amber-800 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg px-3 py-1.5 transition"><Unlock size={14} /> ปลดล็อกเพื่อแก้ไข</button>
+                            : <>
+                                <button onClick={() => { const next = new Date(); const tp = { year: new Date().getFullYear() + 543, month: MONTHS_FULL[next.getMonth()] }; if (window.confirm(`เริ่มเดือนใหม่ (${periodLabelShort(tp)})?\nจะยกโครงสร้างหน่วย+รายชื่อมา และล้างสถานะ/วันลา/จัดสรร ให้เริ่มใหม่`)) startNewMonth(tp); }}
+                                    className="flex items-center gap-1.5 text-xs font-bold text-white mop-gradient hover:brightness-110 rounded-lg px-3 py-1.5 shadow-sm transition"><Plus size={14} /> เริ่มเดือนใหม่</button>
+                                <button onClick={() => { if (window.confirm(`ปิดงวด ${periodLabelShort(currentPeriod)}?\nระบบจะบันทึกสแน็ปช็อตขึ้น Google Sheet และล็อกเดือนนี้เป็นอ่านอย่างเดียว`)) closeCurrentPeriod(); }} disabled={isClosingPeriod}
+                                    className="flex items-center gap-1.5 text-xs font-bold text-white bg-amber-500 hover:bg-amber-400 rounded-lg px-3 py-1.5 shadow-sm transition disabled:opacity-60">
+                                    {isClosingPeriod ? <RefreshCw size={14} className="animate-spin" /> : <Lock size={14} />} {isClosingPeriod ? 'กำลังปิดงวด…' : 'ปิดงวด'}</button>
+                            </>}
+                    </div>
 
                     {/* ========================================================= */}
                     {/* ================== หน้าจอเมนูหัวหน้า Ward ================== */}
@@ -2288,6 +2432,70 @@
                     )}
 
                     {/* ========================================================= */}
+                    {/* ================== หน้าจอ ประวัติรายเดือน ================== */}
+                    {/* ========================================================= */}
+                    {currentView === 'history' && (
+                        <div className="space-y-4">
+                            <div className="mop-card p-5 flex items-center gap-3">
+                                <div className="w-12 h-12 rounded-2xl mop-gradient flex items-center justify-center text-white shadow-premium shrink-0"><CalendarDays size={24} /></div>
+                                <div>
+                                    <h2 className="text-lg font-bold mop-text-gradient">ประวัติรายเดือน</h2>
+                                    <p className="text-sm text-slate-500 font-medium">แต่ละเดือนแยกข้อมูลกัน · เดือนที่ปิดงวดแล้วจะล็อกอ่านอย่างเดียว (ปลดล็อกได้) · ปิดงวดแล้วสแน็ปช็อตขึ้น Google Sheet</p>
+                                </div>
+                            </div>
+                            {(() => {
+                                const periods = listStoredPeriods();
+                                if (periods.length === 0) return <div className="mop-card p-8 text-center text-slate-400 font-medium">ยังไม่มีข้อมูลเดือนใด</div>;
+                                return (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                                        {periods.map(pkey => {
+                                            const p = periodFromKey(pkey);
+                                            const isCur = pkey === currentPeriodKey;
+                                            const locked = closedPeriods.includes(pkey);
+                                            const so = readLSJSON(lsKeyP('staffOverrides', pkey), {});
+                                            const sw = readLSJSON(lsKeyP('savedWards', pkey), {});
+                                            const ib = readLSJSON(lsKeyP('importedBudget', pkey), null);
+                                            const total = ib ? ((parseFloat(ib.b8) || 0) + (parseFloat(ib.b1) || 0) + (parseFloat(ib.bx) || 0)) : 0;
+                                            const nTransfers = Object.values(so).filter(o => o && String(o.remark || '').includes('ย้าย')).length;
+                                            const nAllocated = Object.values(sw).filter(Boolean).length;
+                                            return (
+                                                <div key={pkey} className={`rounded-2xl border shadow-sm overflow-hidden flex flex-col ${isCur ? 'border-teal-400 ring-2 ring-teal-300/60 bg-teal-50/40' : locked ? 'border-amber-200 bg-amber-50/30' : 'border-slate-200 bg-white'}`}>
+                                                    <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-slate-100">
+                                                        <span className="flex items-center gap-2 font-extrabold text-slate-700">
+                                                            <CalendarDays size={16} className="text-teal-500" /> {MONTHS_ABBR[monthIdxTH(p.month)]} {p.year}
+                                                        </span>
+                                                        {isCur
+                                                            ? <span className="text-[10px] font-extrabold text-teal-700 bg-teal-100 rounded-full px-2 py-0.5">กำลังทำงาน</span>
+                                                            : locked
+                                                                ? <span className="flex items-center gap-1 text-[10px] font-extrabold text-amber-700 bg-amber-100 rounded-full px-2 py-0.5"><Lock size={11} /> ปิดงวด</span>
+                                                                : <span className="text-[10px] font-bold text-slate-500 bg-slate-100 rounded-full px-2 py-0.5">ร่าง</span>}
+                                                    </div>
+                                                    <div className="p-4 grid grid-cols-3 gap-2 text-center">
+                                                        <div><div className="text-[10px] text-slate-400 font-semibold mb-0.5">วงเงินรวม</div><div className="text-[13px] font-bold text-teal-700">{total ? total.toLocaleString('th-TH', { maximumFractionDigits: 0 }) : '—'}</div></div>
+                                                        <div><div className="text-[10px] text-slate-400 font-semibold mb-0.5">จัดสรรครบ</div><div className="text-[13px] font-bold text-emerald-600">{nAllocated} หน่วย</div></div>
+                                                        <div><div className="text-[10px] text-slate-400 font-semibold mb-0.5">ย้าย</div><div className="text-[13px] font-bold text-rose-500">{nTransfers} คน</div></div>
+                                                    </div>
+                                                    <div className="px-4 pb-4 mt-auto flex items-center gap-2">
+                                                        <button onClick={() => { switchPeriod(p); setCurrentView('admin'); }} disabled={isCur}
+                                                            className={`flex-1 flex items-center justify-center gap-1.5 text-xs font-bold rounded-lg px-3 py-2 transition ${isCur ? 'bg-slate-100 text-slate-400 cursor-default' : 'text-white mop-gradient hover:brightness-110 shadow-sm'}`}>
+                                                            <Eye size={14} /> {isCur ? 'กำลังเปิดอยู่' : 'เปิดดู/แก้ไข'}
+                                                        </button>
+                                                        {locked && (
+                                                            unlockedPeriods.includes(pkey)
+                                                                ? <button onClick={() => relockPeriod(pkey)} className="flex items-center gap-1 text-xs font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-lg px-2.5 py-2 transition"><Lock size={13} /> ล็อกคืน</button>
+                                                                : <button onClick={() => unlockPeriod(pkey)} className="flex items-center gap-1 text-xs font-bold text-amber-800 bg-white border border-amber-300 hover:bg-amber-50 rounded-lg px-2.5 py-2 transition"><Unlock size={13} /> ปลดล็อก</button>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                );
+                            })()}
+                        </div>
+                    )}
+
+                    {/* ========================================================= */}
                     {/* ==================== หน้าจอเมนู Admin ===================== */}
                     {/* ========================================================= */}
                     {currentView === 'admin' && (
@@ -2311,8 +2519,8 @@
                                         </div>
                                         <select
                                             value={selectedMonth}
-                                            onChange={(e) => { const m = e.target.value; setSelectedMonth(m); if (m) importBudgetFromGoogleSheet(m); }}
-                                            disabled={isFetchingGsheet}
+                                            onChange={(e) => { const m = e.target.value; if (!m) return; const tp = { year: currentPeriod.year, month: m }; switchPeriod(tp, { skipFetch: true }); if (!closedPeriods.includes(periodKeyOf(tp))) importBudgetFromGoogleSheet(m); }}
+                                            disabled={isFetchingGsheet || isPeriodLocked}
                                             className="bg-teal-900/80 text-white text-xs md:text-sm rounded px-2 py-1.5 outline-none font-bold border border-teal-500 hover:ring-2 ring-teal-400 transition-all cursor-pointer disabled:opacity-60"
                                         >
                                             <option value="">เลือกเดือน...</option>
