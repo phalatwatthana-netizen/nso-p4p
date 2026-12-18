@@ -16,6 +16,7 @@
 
 var P4P_SPREADSHEET_ID = '1N-zsUJruW7F50CoUElf0YeFg9cVA2TU4ORFjpyljPJo';
 var SNAPSHOT_SHEET = 'ประวัติ P4P'; // แท็บเก็บสแน็ปช็อตรายเดือน (ปิดงวด) — สร้างให้อัตโนมัติถ้ายังไม่มี
+var BUDGET_LOG_SHEET = 'ประวัติบันทึกวงเงิน'; // แท็บ log วงเงินรายเดือน (ปุ่ม "บันทึกชีต") — สร้างให้อัตโนมัติถ้ายังไม่มี
 
 /**
  * doGet — รองรับ action=get_month_budget (JSONP)
@@ -84,6 +85,22 @@ function saveMonthSnapshot_(data) {
   return { ok: true, periodKey: data.periodKey, mode: found > 0 ? 'updated' : 'appended' };
 }
 
+/**
+ * saveBudgetLog_ — log วงเงินรายเดือน (จากปุ่ม "บันทึกชีต" / pushBudgetToSheet)
+ * payload: { action:'save_budget', month, budget8, budget1, budget1Extra, totalBudget, timestamp }
+ * ต่อท้ายเป็น 1 แถวในแท็บ "ประวัติบันทึกวงเงิน"
+ */
+function saveBudgetLog_(data) {
+  var ss = SpreadsheetApp.openById(P4P_SPREADSHEET_ID);
+  var sh = ss.getSheetByName(BUDGET_LOG_SHEET);
+  if (!sh) { sh = ss.insertSheet(BUDGET_LOG_SHEET); sh.appendRow(['timestamp', 'month', 'budget8', 'budget1', 'budget1Extra', 'totalBudget']); }
+  sh.appendRow([
+    data.timestamp || new Date().toLocaleString('th-TH'),
+    data.month || '', data.budget8 || '', data.budget1 || '', data.budget1Extra || '', data.totalBudget || ''
+  ]);
+  return { ok: true, month: data.month };
+}
+
 /* ------------------------------------------------------------------
  * doPost — หน้าเว็บส่ง action มาบันทึกลงชีต
  * ถ้าโปรเจกต์ของคุณมี doPost อยู่แล้ว ให้ "รวม" เคส save_month_snapshot เข้าไป
@@ -99,6 +116,9 @@ function doPost(e) {
     switch (data.action) {
       case 'save_month_snapshot':
         out = saveMonthSnapshot_(data);
+        break;
+      case 'save_budget':
+        out = saveBudgetLog_(data);
         break;
       // case 'update_criteria': ... (โค้ดเดิมของคุณ)
       // case 'add_criteria':    ...

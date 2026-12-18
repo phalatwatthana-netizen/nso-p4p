@@ -1328,8 +1328,8 @@
 
             // บันทึกวงเงินลงชีต (ใช้ร่วมกัน) — รับค่าชัดเจน ไม่พึ่ง state ล่าสุด
             const pushBudgetToSheet = async ({ month, budget8, budget1, budget1Extra, totalBudget }) => {
-                const payload = { month, budget8, budget1, budget1Extra, totalBudget, timestamp: new Date().toLocaleString('th-TH') };
-                await fetch('https://script.google.com/macros/s/AKfycbxcX8Gv5e52G_uNEC2YxBdaxfogkbPIuZgqrX83iPfdp4Lbt7_7_Vwofe491cbSgNg7/exec', { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                const payload = { action: 'save_budget', month, budget8, budget1, budget1Extra, totalBudget, timestamp: new Date().toLocaleString('th-TH') };
+                await fetch(APPS_SCRIPT_URL, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
             };
 
             const handleSaveToSheet = async () => {
