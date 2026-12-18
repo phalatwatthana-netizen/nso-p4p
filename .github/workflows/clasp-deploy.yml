@@ -1,0 +1,71 @@
+name: Deploy Apps Script (clasp)
+
+# รันเมื่อ push ขึ้น main และมีการแก้ Code.gs / index.html / appsscript.json
+# (รวมไฟล์ workflow เองไว้ด้วย เผื่อแก้ workflow แล้วอยากทดสอบ)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Code.gs'
+      - 'index.html'
+      - 'appsscript.json'
+      - '.github/workflows/clasp-deploy.yml'
+  workflow_dispatch: {}
+
+# กัน deploy ซ้อนกันเมื่อ push ติด ๆ กัน (รอให้ตัวก่อนเสร็จ ไม่ยกเลิกกลางคัน)
+concurrency:
+  group: clasp-deploy-main
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      # clasp 3.x ต้องใช้ Node.js >= 22
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # ===== ปักหมุดเวอร์ชัน clasp ให้ตรงกับที่ลงในเครื่องคุณ =====
+      # แก้ค่า CLASP_VERSION ให้ตรงกับผลของ `clasp --version` ในเครื่อง
+      - name: Install clasp (pinned)
+        env:
+          CLASP_VERSION: 'REPLACE_WITH_YOUR_LOCAL_CLASP_VERSION'
+        run: |
+          npm install -g @google/clasp@"$CLASP_VERSION"
+          clasp --version
+
+      # เขียน credential ผ่าน env (ไม่ใส่ค่าในคำสั่งตรง ๆ เพราะ token มี " ทำ JSON พัง)
+      # เขียนค่าดิบจาก Secret ลงไฟล์ตรง ๆ (clasp 3.x ใช้ schema tokens.default — ห้ามแปลงรูป)
+      - name: Write ~/.clasprc.json from secret
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          node -e "JSON.parse(require('fs').readFileSync(process.env.HOME + '/.clasprc.json','utf8')); console.log('clasprc.json is valid JSON')"
+
+      # สร้าง .clasp.json จาก scriptId (ส่งผ่าน env เช่นกัน)
+      - name: Write .clasp.json from secret
+        env:
+          SCRIPT_ID: ${{ secrets.SCRIPT_ID }}
+        run: |
+          printf '{"scriptId":"%s","rootDir":"."}\n' "$SCRIPT_ID" > .clasp.json
+          cat .clasp.json
+
+      # push โค้ด: --force เพื่อไม่ให้ค้างรอยืนยันตอน manifest เปลี่ยน
+      # หมายเหตุ: clasp push "แทนที่ทั้งโปรเจกต์" ด้วยไฟล์ที่ผ่าน .claspignore เท่านั้น
+      - name: clasp push
+        run: |
+          clasp push --force
+
+      # deploy ทับ deployment เดิมด้วย deploymentId → URL /exec เดิมไม่เปลี่ยน + สร้างเวอร์ชันใหม่ให้อัตโนมัติ
+      # (ถ้า clasp เวอร์ชันคุณไม่มี create-deployment ให้ใช้:  clasp update-deployment "$DEPLOYMENT_ID" )
+      - name: clasp deploy (redeploy same Web App)
+        env:
+          DEPLOYMENT_ID: ${{ secrets.DEPLOYMENT_ID }}
+        run: |
+          clasp create-deployment -i "$DEPLOYMENT_ID" -d "CI deploy $GITHUB_SHA"

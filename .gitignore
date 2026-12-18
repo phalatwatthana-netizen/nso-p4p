@@ -1,0 +1,4 @@
+# ไฟล์ที่ clasp สร้าง/ใช้ตอนรัน — อย่า commit ขึ้น git (มี token/ตั้งค่าเฉพาะเครื่อง)
+.clasprc.json
+.clasp.json
+node_modules/
