@@ -68,4 +68,11 @@ jobs:
         env:
           DEPLOYMENT_ID: ${{ secrets.DEPLOYMENT_ID }}
         run: |
-          clasp create-deployment -i "$DEPLOYMENT_ID" -d "CI deploy $GITHUB_SHA"
+          out=$(clasp create-deployment -i "$DEPLOYMENT_ID" -d "CI deploy $GITHUB_SHA" 2>&1); rc=$?
+          echo "$out"
+          # clasp บาง error (เช่น Invalid deployment ID) exit 0 — เลยต้องเช็กข้อความด้วย
+          if [ "$rc" -ne 0 ] || echo "$out" | grep -qiE 'invalid deployment|permission denied|drive acl|not found|unexpected error'; then
+            echo "::error::clasp deploy ล้มเหลว — ตรวจ DEPLOYMENT_ID หรือสิทธิ์บัญชีที่ login"
+            exit 1
+          fi
+          echo "✅ deploy สำเร็จ (redeploy deployment เดิม URL /exec ไม่เปลี่ยน)"
