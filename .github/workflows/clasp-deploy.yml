@@ -34,7 +34,7 @@ jobs:
       # แก้ค่า CLASP_VERSION ให้ตรงกับผลของ `clasp --version` ในเครื่อง
       - name: Install clasp (pinned)
         env:
-          CLASP_VERSION: 'REPLACE_WITH_YOUR_LOCAL_CLASP_VERSION'
+          CLASP_VERSION: '3.4.1'
         run: |
           npm install -g @google/clasp@"$CLASP_VERSION"
           clasp --version
