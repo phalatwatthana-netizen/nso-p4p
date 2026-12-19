@@ -233,6 +233,17 @@
             other:             { label: 'อื่น ๆ',                cls: 'from-cyan-500 to-blue-500' },
         };
 
+        // ===== กฎ "วันที่ 10" (ตัดรอบรายงานสถานะ) =====
+        const CUTOFF_DAY = 10;
+        const effDayOf = (s) => { if (!s) return null; const d = new Date(s); return isNaN(d.getTime()) ? null : d.getDate(); };
+        const isAfterCutoff = (s) => { const d = effDayOf(s); return d != null && d > CUTOFF_DAY; };
+        const isBeforeCutoff = (s) => { const d = effDayOf(s); return d != null && d <= CUTOFF_DAY; };
+        // การย้ายจะ "มีผลเดือนนี้" (ชื่อไปอยู่ตึกใหม่) เมื่อ: ยืนยันรับแล้ว + (ไม่ระบุวันที่ = ถือว่ามีผล | หรือวันที่หลังวันที่ 10)
+        const transferEffective = (o) => {
+            if (!o || !(String(o.remark || '').includes('ย้ายออก') && o.moveTo && o.acceptIn)) return false;
+            return !o.effDate || isAfterCutoff(o.effDate);
+        };
+
         function App() {
             // --- State Management ---
             const [currentView, setCurrentView] = useState('admin');
@@ -243,7 +254,7 @@
             // ===== ระบบเวิร์กสเปซรายเดือน (แยกเก็บข้อมูลต่อเดือน + เก็บประวัติทุกเดือน) =====
             const MONTHS_FULL = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
             const MONTHS_ABBR = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
-            const PERIOD_BASES = ['staffOverrides', 'savedWards', 'wardBudgetStates', 'wardSubGroupInfo', 'adminExtraAllocations', 'importedBudget', 'professionBudget'];
+            const PERIOD_BASES = ['staffOverrides', 'savedWards', 'wardBudgetStates', 'wardSubGroupInfo', 'adminExtraAllocations', 'importedBudget', 'professionBudget', 'statusConfirmations'];
             const monthIdxTH = (name) => { const i = MONTHS_FULL.indexOf(name); return i < 0 ? new Date().getMonth() : i; };
             const periodKeyOf = (p) => `${p.year}-${String(monthIdxTH(p.month) + 1).padStart(2, '0')}`;
             const periodLabelShort = (p) => `${MONTHS_ABBR[monthIdxTH(p.month)]} ${String(p.year).slice(-2)}`;
@@ -419,6 +430,9 @@
             const setWardSubGroupInfo = makeGuarded(_setWardSubGroupInfo);
             const [adminExtraAllocations, _setAdminExtraAllocations] = useState(() => readLSJSON(lsKeyP('adminExtraAllocations', initialPeriodKey), {}));
             const setAdminExtraAllocations = makeGuarded(_setAdminExtraAllocations);
+            // สถานะ "ยืนยันยอดเจ้าหน้าที่" รายหน่วย (keyed by ชื่อหน่วย) → { confirmed, at, mode:'nochange'|'changes' }
+            const [statusConfirmations, _setStatusConfirmations] = useState(() => readLSJSON(lsKeyP('statusConfirmations', initialPeriodKey), {}));
+            const setStatusConfirmations = makeGuarded(_setStatusConfirmations);
             const [staffDeptOverrides, setStaffDeptOverrides] = useState(() => {
                 const saved = localStorage.getItem('nursingApp_staffDeptOverrides');
                 return saved ? JSON.parse(saved) : {};
@@ -470,6 +484,7 @@
             useEffect(() => { localStorage.setItem(lsKeyP('savedWards', activePeriodRef.current), JSON.stringify(savedWards)); }, [savedWards]);
             useEffect(() => { localStorage.setItem(lsKeyP('wardSubGroupInfo', activePeriodRef.current), JSON.stringify(wardSubGroupInfo)); }, [wardSubGroupInfo]);
             useEffect(() => { localStorage.setItem(lsKeyP('adminExtraAllocations', activePeriodRef.current), JSON.stringify(adminExtraAllocations)); }, [adminExtraAllocations]);
+            useEffect(() => { localStorage.setItem(lsKeyP('statusConfirmations', activePeriodRef.current), JSON.stringify(statusConfirmations)); }, [statusConfirmations]);
             useEffect(() => { localStorage.setItem('nursingApp_staffDeptOverrides', JSON.stringify(staffDeptOverrides)); }, [staffDeptOverrides]);
             useEffect(() => { localStorage.setItem('nursingApp_customDepartments', JSON.stringify(customDepartments)); }, [customDepartments]);
             useEffect(() => { localStorage.setItem('nursingApp_deletedDepartments', JSON.stringify(deletedDepartments)); }, [deletedDepartments]);
@@ -482,6 +497,7 @@
                 _setWardBudgetStates(readLSJSON(lsKeyP('wardBudgetStates', pkey), {}));
                 _setWardSubGroupInfo(readLSJSON(lsKeyP('wardSubGroupInfo', pkey), {}));
                 _setAdminExtraAllocations(readLSJSON(lsKeyP('adminExtraAllocations', pkey), {}));
+                _setStatusConfirmations(readLSJSON(lsKeyP('statusConfirmations', pkey), {}));
                 setProfessionBudget(readLSJSON(lsKeyP('professionBudget', pkey), null));
                 const ib = readLSJSON(lsKeyP('importedBudget', pkey), null);
                 setBudget8Percent(ib && ib.b8 != null ? String(ib.b8) : '0.00');
@@ -512,7 +528,7 @@
                 });
                 periodSwitchingRef.current = true;
                 // ยกโครงสร้างหน่วย (shared อยู่แล้ว) — ล้างสถานะ/วันลา/จัดสรร ให้เริ่มใหม่
-                _setStaffOverrides({}); _setSavedWards({}); _setWardBudgetStates({}); _setWardSubGroupInfo({}); _setAdminExtraAllocations({});
+                _setStaffOverrides({}); _setSavedWards({}); _setWardBudgetStates({}); _setWardSubGroupInfo({}); _setAdminExtraAllocations({}); _setStatusConfirmations({});
                 setProfessionBudget(null);
                 setBudget8Percent('0.00'); setBudget1PercentState('0.00'); setBudget1PercentExtraState('0.00');
                 activePeriodRef.current = tkey;
@@ -1565,9 +1581,9 @@
                                                 const nameCol = staffHeaders[3] || '';
                                                 const posCol = staffHeaders[6] || '';
                                                 // คนที่ "ย้ายออก + ปลายทางยืนยันรับแล้ว" = ไปอยู่หน่วยปลายทางจริง (ออกจากหน่วยเดิม)
-                                                const isConfirmedOut = (st) => { const o = staffOverrides[st._id] || {}; return String(o.remark || '').includes('ย้ายออก') && o.moveTo && o.acceptIn; };
+                                                const isConfirmedOut = (st) => transferEffective(staffOverrides[st._id] || {});
                                                 const nativeMembers = staffList.filter(st => String(st[deptCol] || '').trim() === dept.name && !isConfirmedOut(st));
-                                                const incomingMembers = staffList.filter(st => { const o = staffOverrides[st._id] || {}; return o.acceptIn && o.moveTo === dept.name && String(o.remark || '').includes('ย้ายออก'); });
+                                                const incomingMembers = staffList.filter(st => { const o = staffOverrides[st._id] || {}; return transferEffective(o) && o.moveTo === dept.name; });
                                                 const members = [...nativeMembers, ...incomingMembers];
                                                 const nameOf = (st) => `${st[prefixCol] || ''} ${st[nameCol] || ''}`.trim() || '(ไม่มีชื่อ)';
                                                 const remarkOf = (st) => String((staffOverrides[st._id] || {}).remark || '').trim();
@@ -1670,9 +1686,9 @@
                                         {(() => {
                                             const deptColName = staffHeaders[5] || '';
                                             // หน่วยที่มีผลจริง: คนที่ "ย้ายออก + ปลายทางยืนยันรับแล้ว" ไปอยู่หน่วยปลายทาง (ออกจากหน่วยเดิม)
-                                            const isConfirmedOutW = (st) => { const o = staffOverrides[st._id] || {}; return String(o.remark || '').includes('ย้ายออก') && o.moveTo && o.acceptIn; };
+                                            const isConfirmedOutW = (st) => transferEffective(staffOverrides[st._id] || {});
                                             const nativeWardStaff = staffList.filter(staff => String(staff[deptColName] || '').trim() === selectedWardDept.name && !isConfirmedOutW(staff));
-                                            const incomingWardStaff = staffList.filter(staff => { const o = staffOverrides[staff._id] || {}; return o.acceptIn && o.moveTo === selectedWardDept.name && String(o.remark || '').includes('ย้ายออก'); })
+                                            const incomingWardStaff = staffList.filter(staff => { const o = staffOverrides[staff._id] || {}; return transferEffective(o) && o.moveTo === selectedWardDept.name; })
                                                 .map(staff => ({ ...staff, _incoming: true, _fromDept: String(staff[deptColName] || '').trim() }));
                                             const wardStaffRaw = [...nativeWardStaff, ...incomingWardStaff];
 
@@ -2300,6 +2316,12 @@
                                     const setStatus = (id, val) => setStaffOverrides(prev => ({ ...prev, [id]: { ...(prev[id] || {}), remark: val } }));
                                     const setField = (id, field, val) => setStaffOverrides(prev => ({ ...prev, [id]: { ...(prev[id] || {}), [field]: val } }));
                                     const deptNames = departments.map(d => d.name);
+                                    // ====== ความครบของการ "ยืนยันยอด" รายหน่วย ======
+                                    const reportableUnits = deptNames.filter(n => staffList.some(st => String(st[deptCol] || '').trim() === n));
+                                    const confirmedUnits = reportableUnits.filter(n => (statusConfirmations[n] || {}).confirmed);
+                                    const pendingUnits = reportableUnits.filter(n => !(statusConfirmations[n] || {}).confirmed);
+                                    const confirmUnit = (deptName, hasChanges) => setStatusConfirmations(prev => ({ ...prev, [deptName]: { confirmed: true, at: new Date().toLocaleString('th-TH'), mode: hasChanges ? 'changes' : 'nochange' } }));
+                                    const unconfirmUnit = (deptName) => setStatusConfirmations(prev => { const n = { ...prev }; delete n[deptName]; return n; });
                                     // สรุปภาพรวมทุกหน่วย
                                     const summary = {}; let totalReported = 0;
                                     staffList.forEach(st => { const k = classifyStatus((staffOverrides[st._id] || {}).remark); if (k) { summary[k] = (summary[k] || 0) + 1; totalReported++; } });
@@ -2308,24 +2330,50 @@
                                     }
                                     return (
                                     <>
+                                        {/* แดชบอร์ดความครบของการยืนยันยอดรายหน่วย */}
+                                        <div className="mb-4 rounded-2xl border border-teal-200 bg-gradient-to-r from-teal-50 to-cyan-50 p-4">
+                                            <div className="flex items-center justify-between flex-wrap gap-2">
+                                                <span className="font-bold text-teal-800 flex items-center gap-2"><ClipboardList size={18} /> ความครบของการยืนยันยอด</span>
+                                                <span className="text-sm font-extrabold text-teal-700">ยืนยันแล้ว {confirmedUnits.length}/{reportableUnits.length} หน่วย</span>
+                                            </div>
+                                            <div className="mt-2 h-2.5 w-full rounded-full bg-teal-100 overflow-hidden">
+                                                <div className="h-full bg-gradient-to-r from-emerald-500 to-teal-500 transition-all" style={{ width: reportableUnits.length ? `${Math.round(confirmedUnits.length / reportableUnits.length * 100)}%` : '0%' }}></div>
+                                            </div>
+                                            {pendingUnits.length > 0 ? (
+                                                <div className="mt-2.5">
+                                                    <div className="text-[11px] font-bold text-amber-700 mb-1">ยังไม่ยืนยัน {pendingUnits.length} หน่วย (คลิกเพื่อเปิด):</div>
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        {pendingUnits.map(n => (
+                                                            <button key={n} onClick={() => setOpenStatusDepts(prev => ({ ...prev, [n]: true }))}
+                                                                className="text-[11px] font-semibold rounded-full px-2.5 py-1 bg-white border border-amber-300 text-amber-700 hover:bg-amber-50 transition">{n}</button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            ) : (
+                                                <div className="mt-2.5 text-[12px] font-bold text-emerald-700">✅ ทุกหน่วยยืนยันยอดครบแล้ว</div>
+                                            )}
+                                        </div>
                                         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                                             {departments.map((dept) => {
                                                 // คนที่ย้ายออก + ปลายทางยืนยันรับแล้ว = ถือว่าไปอยู่หน่วยปลายทาง → เอาออกจากรายชื่อหน่วยเดิม
-                                                const hasLeft = (st) => { const o = staffOverrides[st._id] || {}; return String(o.remark || '').includes('ย้ายออก') && o.moveTo && o.acceptIn; };
+                                                const hasLeft = (st) => transferEffective(staffOverrides[st._id] || {});
                                                 const members = staffList.filter(st => String(st[deptCol] || '').trim() === dept.name && !hasLeft(st));
                                                 // คนที่ "ย้ายออก" จากหน่วยอื่น โดยระบุปลายทาง = หน่วยนี้ → มาเด้งเป็น "รับเข้า"
                                                 const incoming = staffList.filter(st => { const o = staffOverrides[st._id] || {}; return String(o.remark || '').includes('ย้ายออก') && o.moveTo === dept.name; });
                                                 if (members.length === 0 && incoming.length === 0) return null;
-                                                const incomingAccepted = incoming.filter(st => (staffOverrides[st._id] || {}).acceptIn);   // รับแล้ว → ขึ้นรายชื่อปกติ
+                                                const incomingAccepted = incoming.filter(st => transferEffective(staffOverrides[st._id] || {}));   // รับแล้ว+มีผล → ขึ้นรายชื่อปกติ
                                                 const incomingPending = incoming.filter(st => !(staffOverrides[st._id] || {}).acceptIn);  // รอยืนยัน → อยู่ส่วนรับเข้า
                                                 const pendingIncoming = incomingPending.length;
                                                 const reported = members.filter(st => classifyStatus((staffOverrides[st._id] || {}).remark)).length;
                                                 const open = !!openStatusDepts[dept.name];
+                                                const conf = statusConfirmations[dept.name] || {};
+                                                const unitHasChanges = reported > 0 || incoming.length > 0;
+                                                const ringCls = pendingIncoming > 0 ? 'border-amber-300 ring-2 ring-amber-300/70' : (conf.confirmed ? 'border-emerald-300 ring-1 ring-emerald-200' : 'border-teal-100');
                                                 return (
-                                                    <div key={dept.name} className={`rounded-2xl border bg-gradient-to-b from-white to-teal-50/40 shadow-sm overflow-hidden flex flex-col ${pendingIncoming > 0 ? 'border-amber-300 ring-2 ring-amber-300/70' : 'border-teal-100'}`}>
+                                                    <div key={dept.name} className={`rounded-2xl border bg-gradient-to-b from-white to-teal-50/40 shadow-sm overflow-hidden flex flex-col ${ringCls}`}>
                                                         <button onClick={() => setOpenStatusDepts(prev => ({ ...prev, [dept.name]: !prev[dept.name] }))}
                                                             className="mop-gradient text-white px-4 py-2.5 flex items-center justify-between gap-2 w-full text-left hover:brightness-110 transition">
-                                                            <span className="font-bold text-sm truncate" title={dept.name}>{dept.name}</span>
+                                                            <span className="font-bold text-sm truncate flex items-center gap-1.5" title={dept.name}>{conf.confirmed && <span title="ยืนยันแล้ว">✓</span>}{dept.name}</span>
                                                             <span className="flex items-center gap-2 shrink-0">
                                                                 {incoming.length > 0 && (
                                                                     <span className={`text-[11px] font-extrabold rounded-full px-2 py-0.5 ${pendingIncoming > 0 ? 'bg-amber-300 text-amber-900 animate-pulse' : 'bg-white/25'}`} title="รับเข้าจากหน่วยอื่น">📥 {incoming.length}</span>
@@ -2334,6 +2382,16 @@
                                                                 <span className={`w-6 h-6 flex items-center justify-center rounded-full bg-white/20 font-bold transition-transform duration-200 ${open ? 'rotate-180' : ''}`}>▾</span>
                                                             </span>
                                                         </button>
+                                                        {/* แถบยืนยันยอด (เห็นเสมอ แม้ไม่กางการ์ด) */}
+                                                        <div className="px-3 py-1.5 flex items-center justify-between gap-2 border-b border-slate-100 bg-white">
+                                                            {conf.confirmed
+                                                                ? <span className="text-[11px] font-bold text-emerald-700 truncate" title={`ยืนยันเมื่อ ${conf.at}`}>✓ ยืนยันแล้ว · {conf.mode === 'changes' ? 'มีเปลี่ยนแปลง' : 'เหมือนเดิม'} · {conf.at}</span>
+                                                                : <span className="text-[11px] font-semibold text-amber-600">● ยังไม่ยืนยันยอด</span>}
+                                                            {conf.confirmed
+                                                                ? <button onClick={() => unconfirmUnit(dept.name)} className="shrink-0 text-[11px] font-bold text-slate-500 border border-slate-300 rounded-lg px-2 py-0.5 hover:bg-slate-50">แก้ไข</button>
+                                                                : <button onClick={() => confirmUnit(dept.name, unitHasChanges)} className={`shrink-0 text-[11px] font-extrabold rounded-lg px-2.5 py-1 text-white shadow-sm transition ${unitHasChanges ? 'bg-gradient-to-r from-sky-500 to-indigo-500 hover:brightness-110' : 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-110'}`}>
+                                                                    {unitHasChanges ? `✓ ยืนยันยอด (${reported + incoming.length})` : '✓ ยืนยันเหมือนเดิม'}</button>}
+                                                        </div>
                                                         {open && (
                                                         <div className="p-2 space-y-1 max-h-96 overflow-auto">
                                                             {members.map((st) => {
@@ -2350,6 +2408,16 @@
                                                                                 {STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                                                                             </select>
                                                                         </div>
+                                                                        {val && (
+                                                                            <div className="mt-1.5 ml-1 flex flex-wrap items-center gap-1.5 text-[12px]">
+                                                                                <span className="text-slate-500 font-semibold shrink-0">วันที่มีผล:</span>
+                                                                                <input type="date" value={ov.effDate || ''} onChange={(e) => setField(st._id, 'effDate', e.target.value)}
+                                                                                    className="rounded-lg border border-slate-200 bg-white text-slate-700 px-1.5 py-1 outline-none focus:ring-2 focus:ring-teal-300" />
+                                                                                {ov.effDate && (isAfterCutoff(ov.effDate)
+                                                                                    ? <span className="text-[11px] font-bold text-amber-700 bg-amber-100 rounded-full px-2 py-0.5" title="หลังวันที่ 10">หลังวันที่ 10 · {isOut ? 'ชื่ออยู่ตึกใหม่' : 'ควรยกไปเดือนถัดไป'}</span>
+                                                                                    : <span className="text-[11px] font-bold text-sky-700 bg-sky-100 rounded-full px-2 py-0.5" title="ก่อน/ภายในวันที่ 10">ภายในวันที่ 10 · {isOut ? 'ชื่ออยู่ตึกเดิมเดือนนี้' : 'นับเดือนนี้'}</span>)}
+                                                                            </div>
+                                                                        )}
                                                                         {isOut && (
                                                                             <div className="mt-1.5 ml-1 flex items-center gap-1.5 text-[12px]">
                                                                                 <span className="text-rose-600 font-semibold shrink-0">ไปที่:</span>
