@@ -433,6 +433,10 @@
             // สถานะ "ยืนยันยอดเจ้าหน้าที่" รายหน่วย (keyed by ชื่อหน่วย) → { confirmed, at, mode:'nochange'|'changes' }
             const [statusConfirmations, _setStatusConfirmations] = useState(() => readLSJSON(lsKeyP('statusConfirmations', initialPeriodKey), {}));
             const setStatusConfirmations = makeGuarded(_setStatusConfirmations);
+            // ประวัติเดือนที่เก็บบน Google Sheet (snapshot) — ดึงมาแสดง/กู้คืนในหน้าประวัติ
+            const [sheetSnapshots, setSheetSnapshots] = useState([]); // [{periodKey,label,timestamp,summary}]
+            const [isLoadingSnapshots, setIsLoadingSnapshots] = useState(false);
+            const [restoringKey, setRestoringKey] = useState('');
             const [staffDeptOverrides, setStaffDeptOverrides] = useState(() => {
                 const saved = localStorage.getItem('nursingApp_staffDeptOverrides');
                 return saved ? JSON.parse(saved) : {};
@@ -548,6 +552,9 @@
                 if (closedPeriods.includes(initialPeriodKey)) return;
                 importBudgetFromGoogleSheet(currentPeriod.month);
             }, []);
+
+            // เปิดหน้า "ประวัติรายเดือน" → ดึงรายการประวัติจาก Google Sheet มาแสดง (รีเฟรชทุกครั้งที่เข้า)
+            useEffect(() => { if (currentView === 'history') loadSheetSnapshots(); }, [currentView]);
 
             const fetchCriteriaData = async () => {
                 setIsLoadingCriteria(true);
@@ -1523,6 +1530,7 @@
                         wardBudgetStates: readLSJSON(lsKeyP('wardBudgetStates', pkey), {}),
                         wardSubGroupInfo: readLSJSON(lsKeyP('wardSubGroupInfo', pkey), {}),
                         adminExtraAllocations: readLSJSON(lsKeyP('adminExtraAllocations', pkey), {}),
+                        statusConfirmations: readLSJSON(lsKeyP('statusConfirmations', pkey), {}),
                         importedBudget: ib,
                         professionBudget: readLSJSON(lsKeyP('professionBudget', pkey), null),
                     }
@@ -1563,6 +1571,52 @@
                 closedPeriods.forEach(k => set.add(k));
                 set.add(currentPeriodKey);
                 return [...set].sort().reverse();
+            };
+
+            // ===== ดึง/กู้คืนประวัติจาก Google Sheet (JSONP) =====
+            const callAppsScriptJSONP = (params, timeoutMs = 20000) => new Promise((resolve, reject) => {
+                const cbName = 'p4pJ_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
+                const script = document.createElement('script');
+                let done = false;
+                const cleanup = () => { try { delete window[cbName]; } catch (e) { window[cbName] = undefined; } if (script.parentNode) script.parentNode.removeChild(script); };
+                const timer = setTimeout(() => { if (done) return; done = true; cleanup(); reject(new Error('timeout')); }, timeoutMs);
+                window[cbName] = (data) => { if (done) return; done = true; clearTimeout(timer); cleanup(); resolve(data); };
+                script.onerror = () => { if (done) return; done = true; clearTimeout(timer); cleanup(); reject(new Error('script_error')); };
+                const qs = Object.entries(params).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
+                script.src = APPS_SCRIPT_URL + '?' + qs + '&callback=' + cbName + '&_=' + Date.now();
+                document.body.appendChild(script);
+            });
+            const loadSheetSnapshots = async () => {
+                setIsLoadingSnapshots(true);
+                try {
+                    const data = await callAppsScriptJSONP({ action: 'list_snapshots' });
+                    if (data && data.ok && Array.isArray(data.snapshots)) setSheetSnapshots(data.snapshots);
+                } catch (e) { /* เงียบ — ยังแสดงประวัติในเครื่องได้ */ }
+                finally { setIsLoadingSnapshots(false); }
+            };
+            const restorePeriodFromSheet = async (pkey) => {
+                setRestoringKey(pkey);
+                try {
+                    const resp = await callAppsScriptJSONP({ action: 'get_snapshot', periodKey: pkey });
+                    if (!resp || !resp.ok) { setToastMessage('❌ ไม่พบงวดนี้ในชีต'); setTimeout(() => setToastMessage(''), 3500); return; }
+                    let d = {};
+                    try { d = typeof resp.data === 'string' ? JSON.parse(resp.data) : (resp.data || {}); } catch (e) { d = {}; }
+                    const writeK = (base, val) => { try { if (val === null || val === undefined) localStorage.removeItem(lsKeyP(base, pkey)); else localStorage.setItem(lsKeyP(base, pkey), JSON.stringify(val)); } catch (e) {} };
+                    writeK('staffOverrides', d.staffOverrides || {});
+                    writeK('savedWards', d.savedWards || {});
+                    writeK('wardBudgetStates', d.wardBudgetStates || {});
+                    writeK('wardSubGroupInfo', d.wardSubGroupInfo || {});
+                    writeK('adminExtraAllocations', d.adminExtraAllocations || {});
+                    writeK('statusConfirmations', d.statusConfirmations || {});
+                    writeK('importedBudget', d.importedBudget || null);
+                    writeK('professionBudget', d.professionBudget || null);
+                    // งวดจาก snapshot = ปิดงวดแล้ว → ล็อก
+                    setClosedPeriods(prev => prev.includes(pkey) ? prev : [...prev, pkey]);
+                    if (pkey === activePeriodRef.current) loadPeriodInto(pkey); // ถ้าเป็นงวดที่เปิดอยู่ โหลดเข้าทันที
+                    setToastMessage(`✅ กู้คืน ${periodLabelShort(periodFromKey(pkey))} ลงเครื่องแล้ว — กด "เปิดดู/แก้ไข" ได้`);
+                    setTimeout(() => setToastMessage(''), 4200);
+                } catch (e) { setToastMessage('❌ กู้คืนไม่สำเร็จ: ' + e.message); setTimeout(() => setToastMessage(''), 4500); }
+                finally { setRestoringKey(''); }
             };
 
             return (
@@ -2661,31 +2715,59 @@
                                 </div>
                             </div>
                             {(() => {
-                                const periods = listStoredPeriods();
-                                if (periods.length === 0) return <div className="mop-card p-8 text-center text-slate-400 font-medium">ยังไม่มีข้อมูลเดือนใด</div>;
+                                const localPeriods = listStoredPeriods();
+                                const localSet = new Set(localPeriods);
+                                const sheetMap = {}; sheetSnapshots.forEach(s => { if (s && s.periodKey) sheetMap[s.periodKey] = s; });
+                                const allKeys = [...new Set([...localPeriods, ...Object.keys(sheetMap)])].sort().reverse();
                                 return (
-                                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                                        {periods.map(pkey => {
+                                    <>
+                                        <div className="mop-card p-3 flex items-center justify-between gap-2 flex-wrap">
+                                            <span className="text-[12px] text-slate-500 font-medium flex items-center gap-1.5">
+                                                {isLoadingSnapshots ? <><RefreshCw size={13} className="animate-spin text-teal-500" /> กำลังโหลดประวัติจากชีต…</> : <>☁️ บนชีต {Object.keys(sheetMap).length} เดือน · 💻 ในเครื่อง {localPeriods.length} เดือน</>}
+                                            </span>
+                                            <button onClick={loadSheetSnapshots} disabled={isLoadingSnapshots}
+                                                className="flex items-center gap-1.5 text-xs font-bold text-teal-700 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg px-3 py-1.5 transition disabled:opacity-60">
+                                                <RefreshCw size={14} className={isLoadingSnapshots ? 'animate-spin' : ''} /> รีเฟรชจากชีต
+                                            </button>
+                                        </div>
+                                        {allKeys.length === 0
+                                            ? <div className="mop-card p-8 text-center text-slate-400 font-medium">ยังไม่มีข้อมูลเดือนใด (ปิดงวดเพื่อเก็บประวัติขึ้นชีต)</div>
+                                            : <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                                        {allKeys.map(pkey => {
                                             const p = periodFromKey(pkey);
                                             const isCur = pkey === currentPeriodKey;
                                             const locked = closedPeriods.includes(pkey);
-                                            const so = readLSJSON(lsKeyP('staffOverrides', pkey), {});
-                                            const sw = readLSJSON(lsKeyP('savedWards', pkey), {});
-                                            const ib = readLSJSON(lsKeyP('importedBudget', pkey), null);
-                                            const total = ib ? ((parseFloat(ib.b8) || 0) + (parseFloat(ib.b1) || 0) + (parseFloat(ib.bx) || 0)) : 0;
-                                            const nTransfers = Object.values(so).filter(o => o && String(o.remark || '').includes('ย้าย')).length;
-                                            const nAllocated = Object.values(sw).filter(Boolean).length;
+                                            const inLocal = localSet.has(pkey);
+                                            const onSheet = !!sheetMap[pkey];
+                                            let total = 0, nAllocated = 0, nTransfers = 0;
+                                            if (inLocal) {
+                                                const so = readLSJSON(lsKeyP('staffOverrides', pkey), {});
+                                                const sw = readLSJSON(lsKeyP('savedWards', pkey), {});
+                                                const ib = readLSJSON(lsKeyP('importedBudget', pkey), null);
+                                                total = ib ? ((parseFloat(ib.b8) || 0) + (parseFloat(ib.b1) || 0) + (parseFloat(ib.bx) || 0)) : 0;
+                                                nTransfers = Object.values(so).filter(o => o && String(o.remark || '').includes('ย้าย')).length;
+                                                nAllocated = Object.values(sw).filter(Boolean).length;
+                                            } else {
+                                                let sm = {}; try { sm = typeof sheetMap[pkey].summary === 'string' ? JSON.parse(sheetMap[pkey].summary) : (sheetMap[pkey].summary || {}); } catch (e) {}
+                                                total = parseFloat(sm.totalBudget) || 0; nAllocated = sm.allocatedUnits || 0; nTransfers = sm.transfers || 0;
+                                            }
+                                            const restoring = restoringKey === pkey;
                                             return (
-                                                <div key={pkey} className={`rounded-2xl border shadow-sm overflow-hidden flex flex-col ${isCur ? 'border-teal-400 ring-2 ring-teal-300/60 bg-teal-50/40' : locked ? 'border-amber-200 bg-amber-50/30' : 'border-slate-200 bg-white'}`}>
+                                                <div key={pkey} className={`rounded-2xl border shadow-sm overflow-hidden flex flex-col ${isCur ? 'border-teal-400 ring-2 ring-teal-300/60 bg-teal-50/40' : !inLocal ? 'border-sky-200 bg-sky-50/30' : locked ? 'border-amber-200 bg-amber-50/30' : 'border-slate-200 bg-white'}`}>
                                                     <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-slate-100">
                                                         <span className="flex items-center gap-2 font-extrabold text-slate-700">
                                                             <CalendarDays size={16} className="text-teal-500" /> {MONTHS_ABBR[monthIdxTH(p.month)]} {p.year}
                                                         </span>
-                                                        {isCur
-                                                            ? <span className="text-[10px] font-extrabold text-teal-700 bg-teal-100 rounded-full px-2 py-0.5">กำลังทำงาน</span>
-                                                            : locked
-                                                                ? <span className="flex items-center gap-1 text-[10px] font-extrabold text-amber-700 bg-amber-100 rounded-full px-2 py-0.5"><Lock size={11} /> ปิดงวด</span>
-                                                                : <span className="text-[10px] font-bold text-slate-500 bg-slate-100 rounded-full px-2 py-0.5">ร่าง</span>}
+                                                        <span className="flex items-center gap-1">
+                                                            {onSheet && <span className="text-[10px] font-bold text-sky-700 bg-sky-100 rounded-full px-1.5 py-0.5" title="มีประวัติบนชีต">☁️</span>}
+                                                            {isCur
+                                                                ? <span className="text-[10px] font-extrabold text-teal-700 bg-teal-100 rounded-full px-2 py-0.5">กำลังทำงาน</span>
+                                                                : !inLocal
+                                                                    ? <span className="text-[10px] font-extrabold text-sky-700 bg-sky-100 rounded-full px-2 py-0.5">บนชีต</span>
+                                                                    : locked
+                                                                        ? <span className="flex items-center gap-1 text-[10px] font-extrabold text-amber-700 bg-amber-100 rounded-full px-2 py-0.5"><Lock size={11} /> ปิดงวด</span>
+                                                                        : <span className="text-[10px] font-bold text-slate-500 bg-slate-100 rounded-full px-2 py-0.5">ร่าง</span>}
+                                                        </span>
                                                     </div>
                                                     <div className="p-4 grid grid-cols-3 gap-2 text-center">
                                                         <div><div className="text-[10px] text-slate-400 font-semibold mb-0.5">วงเงินรวม</div><div className="text-[13px] font-bold text-teal-700">{total ? total.toLocaleString('th-TH', { maximumFractionDigits: 0 }) : '—'}</div></div>
@@ -2693,20 +2775,30 @@
                                                         <div><div className="text-[10px] text-slate-400 font-semibold mb-0.5">ย้าย</div><div className="text-[13px] font-bold text-rose-500">{nTransfers} คน</div></div>
                                                     </div>
                                                     <div className="px-4 pb-4 mt-auto flex items-center gap-2">
-                                                        <button onClick={() => { switchPeriod(p); setCurrentView('admin'); }} disabled={isCur}
-                                                            className={`flex-1 flex items-center justify-center gap-1.5 text-xs font-bold rounded-lg px-3 py-2 transition ${isCur ? 'bg-slate-100 text-slate-400 cursor-default' : 'text-white mop-gradient hover:brightness-110 shadow-sm'}`}>
-                                                            <Eye size={14} /> {isCur ? 'กำลังเปิดอยู่' : 'เปิดดู/แก้ไข'}
-                                                        </button>
-                                                        {locked && (
-                                                            unlockedPeriods.includes(pkey)
-                                                                ? <button onClick={() => relockPeriod(pkey)} className="flex items-center gap-1 text-xs font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-lg px-2.5 py-2 transition"><Lock size={13} /> ล็อกคืน</button>
-                                                                : <button onClick={() => unlockPeriod(pkey)} className="flex items-center gap-1 text-xs font-bold text-amber-800 bg-white border border-amber-300 hover:bg-amber-50 rounded-lg px-2.5 py-2 transition"><Unlock size={13} /> ปลดล็อก</button>
+                                                        {inLocal ? (
+                                                            <>
+                                                                <button onClick={() => { switchPeriod(p); setCurrentView('admin'); }} disabled={isCur}
+                                                                    className={`flex-1 flex items-center justify-center gap-1.5 text-xs font-bold rounded-lg px-3 py-2 transition ${isCur ? 'bg-slate-100 text-slate-400 cursor-default' : 'text-white mop-gradient hover:brightness-110 shadow-sm'}`}>
+                                                                    <Eye size={14} /> {isCur ? 'กำลังเปิดอยู่' : 'เปิดดู/แก้ไข'}
+                                                                </button>
+                                                                {locked && (
+                                                                    unlockedPeriods.includes(pkey)
+                                                                        ? <button onClick={() => relockPeriod(pkey)} className="flex items-center gap-1 text-xs font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-lg px-2.5 py-2 transition"><Lock size={13} /> ล็อกคืน</button>
+                                                                        : <button onClick={() => unlockPeriod(pkey)} className="flex items-center gap-1 text-xs font-bold text-amber-800 bg-white border border-amber-300 hover:bg-amber-50 rounded-lg px-2.5 py-2 transition"><Unlock size={13} /> ปลดล็อก</button>
+                                                                )}
+                                                            </>
+                                                        ) : (
+                                                            <button onClick={() => restorePeriodFromSheet(pkey)} disabled={restoring}
+                                                                className="flex-1 flex items-center justify-center gap-1.5 text-xs font-bold rounded-lg px-3 py-2 transition text-white bg-gradient-to-r from-sky-500 to-indigo-500 hover:brightness-110 shadow-sm disabled:opacity-60">
+                                                                {restoring ? <RefreshCw size={14} className="animate-spin" /> : <span className="text-sm leading-none">⬇️</span>} {restoring ? 'กำลังกู้คืน…' : 'กู้คืนลงเครื่อง'}
+                                                            </button>
                                                         )}
                                                     </div>
                                                 </div>
                                             );
                                         })}
-                                    </div>
+                                            </div>}
+                                    </>
                                 );
                             })()}
                         </div>
