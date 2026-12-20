@@ -1327,6 +1327,131 @@
             const totalGroupBudget = (parseFloat(budget8Percent) || 0) + computed1Percent + computed1PercentExtra;
             const remainingBudget = totalGroupBudget - totalAllocated;
 
+            // ===== คำนวณ "ยอดจัดสรรรายคน" ของหน่วยหนึ่ง — ใช้สูตรเดียวกับหน้าจอหน่วย (ward detail) ต้องตรงกันเสมอ =====
+            // (ถ้าแก้สูตรในหน้าหน่วย ให้แก้ที่นี่ให้ตรงด้วย)
+            const computeWardResolved = (dept) => {
+                const deptColName = staffHeaders[5] || '';
+                const isConfirmedOutW = (st) => transferEffective(staffOverrides[st._id] || {});
+                const nativeWardStaff = staffList.filter(staff => String(staff[deptColName] || '').trim() === dept.name && !isConfirmedOutW(staff));
+                const incomingWardStaff = staffList.filter(staff => { const o = staffOverrides[staff._id] || {}; return transferEffective(o) && o.moveTo === dept.name; })
+                    .map(staff => ({ ...staff, _incoming: true, _fromDept: String(staff[deptColName] || '').trim() }));
+                const wardStaffRaw = [...nativeWardStaff, ...incomingWardStaff];
+                const isHWUnit = String(dept.name || '').toLowerCase().includes('hw');
+                const budgetInfo = wardBudgetStates[dept.id] || { returned: '', central: '' };
+                const preResolvedStaffList = wardStaffRaw.map((staff) => {
+                    const prefixCol = staffHeaders[2] || '';
+                    const nameCol = staffHeaders[3] || '';
+                    const fullName = `${staff[prefixCol] || ''} ${staff[nameCol] || ''}`.trim();
+                    const positionCol = staffHeaders[6] || '';
+                    const staffPos = staff[positionCol] || '';
+                    const minGuaranteeCol = staffHeaders[9] || '';
+                    const rawMinGuarantee = staff[minGuaranteeCol];
+                    const parsedMinGuarantee = rawMinGuarantee ? parseFloat(String(rawMinGuarantee).replace(/,/g, '')) : null;
+                    const lc1Col = staffHeaders[8] || '';
+                    const rawLc1 = staff[lc1Col];
+                    const parsedLc1 = rawLc1 ? parseFloat(String(rawLc1).replace(/,/g, '')) : null;
+                    const override = staffOverrides[staff._id] || {};
+                    const minGuarantee = override.minGuarantee !== undefined ? override.minGuarantee : (parsedMinGuarantee || 1200);
+                    const leaveDays = override.leaveDays !== undefined ? override.leaveDays : '';
+                    const parsedLeaveDays = parseFloat(leaveDays) || 0;
+                    const criteriaColIdx = criteriaHeaders.findIndex(h => h.trim() === staffPos.trim());
+                    let basePay = 0, deductionRate = 0;
+                    if (criteriaColIdx !== -1) {
+                        const basePayRow = criteriaData.find(item => { const g = String(item.group); return g.includes('ค่าตัว') && !g.includes('50%') && !g.includes('ตามกลุ่ม') && !g.includes('ตัดเงิน'); });
+                        if (basePayRow && basePayRow.values[criteriaColIdx]) basePay = parseFloat(String(basePayRow.values[criteriaColIdx]).replace(/,/g, '')) || 0;
+                        let dedRow = null;
+                        if (isHWUnit) dedRow = criteriaData.find(item => String(item.group).includes('HW10%'));
+                        if (!dedRow) dedRow = criteriaData.find(item => String(item.group).includes('ตัดเงินค่าตัว'));
+                        if (dedRow && dedRow.values[criteriaColIdx]) deductionRate = parseFloat(String(dedRow.values[criteriaColIdx]).replace(/,/g, '')) || 0;
+                    }
+                    let computedOriginalAmt = 0, isAutoCalculated = false;
+                    if (basePay > 0 || deductionRate > 0) { computedOriginalAmt = Math.max(0, basePay - (parsedLeaveDays * deductionRate)); isAutoCalculated = true; }
+                    const originalAmtToUse = isAutoCalculated ? computedOriginalAmt : (parseFloat(override.originalAmt) || 0);
+                    const displayOriginalAmt = isAutoCalculated ? computedOriginalAmt : (override.originalAmt !== undefined ? override.originalAmt : '');
+                    const addAmt = override.addAmt !== undefined ? override.addAmt : '';
+                    const reduceAmt = override.reduceAmt !== undefined ? override.reduceAmt : '';
+                    const pointsBaseBaht = originalAmtToUse + (parseFloat(addAmt) || 0) - (parseFloat(reduceAmt) || 0);
+                    const lc1Percent = override.lc1Percent !== undefined ? override.lc1Percent : (parsedLc1 || 0);
+                    const remark = override.remark !== undefined ? override.remark : '';
+                    const leaveDeduction = isAutoCalculated ? Math.max(0, basePay - computedOriginalAmt) : 0;
+                    return { ...staff, fullName, staffPos, minGuarantee, lc1Percent, leaveDays, remark, originalAmt: displayOriginalAmt, computedOriginalAmt, isAutoCalculated, addAmt, reduceAmt, pointsBaseBaht, basePay, parsedLeaveDays, leaveDeduction };
+                });
+                const leavePot = preResolvedStaffList.reduce((sum, s) => sum + (s.leaveDeduction || 0), 0);
+                const redistRecipients = preResolvedStaffList.filter(s => s.parsedLeaveDays === 0 && s.basePay > 0);
+                const sumRecipBasePay = redistRecipients.reduce((sum, s) => sum + s.basePay, 0);
+                const ratePerPointInput = budgetInfo.ratePerPoint !== undefined ? budgetInfo.ratePerPoint : '4';
+                const averageBahtPerPoint = parseFloat(ratePerPointInput) || 0;
+                const fullyResolvedStaff = preResolvedStaffList.map(s => {
+                    const redistributed = (s.parsedLeaveDays === 0 && s.basePay > 0 && sumRecipBasePay > 0) ? (leavePot * s.basePay / sumRecipBasePay) : 0;
+                    const pointsBaseBaht = s.pointsBaseBaht + redistributed;
+                    const rawPointsFromBaht = averageBahtPerPoint > 0 ? (pointsBaseBaht / averageBahtPerPoint) : 0;
+                    const pointsEarned = rawPointsFromBaht + s.minGuarantee;
+                    const excessPoints = (pointsEarned - s.minGuarantee) <= 0 ? 0 : (pointsEarned - s.minGuarantee);
+                    const jSeed = String(s[staffHeaders[1]] || s._id || s.fullName || '');
+                    let jh = 2166136261;
+                    for (let ji = 0; ji < jSeed.length; ji++) { jh ^= jSeed.charCodeAt(ji); jh = Math.imul(jh, 16777619); }
+                    const decimalJitter = excessPoints > 0 ? (((jh >>> 0) % 100) / 100 - 0.5) : 0;
+                    const allocated8 = excessPoints * averageBahtPerPoint + decimalJitter;
+                    return { ...s, redistributed, pointsBaseBaht, pointsEarned, excessPoints, allocated8, totalReceived: allocated8 + s.lc1Percent };
+                });
+                return { fullyResolvedStaff };
+            };
+
+            // สร้างแถวข้อมูล "ยอดจัดสรรรายคน" ทุกหน่วย (ไว้ส่งออก Excel ส่งส่วนกลาง)
+            const buildAllocationRows = () => {
+                const rows = [];
+                let seq = 0;
+                const r2 = (v) => { const n = parseFloat(v); return isNaN(n) ? '' : Math.round(n * 100) / 100; };
+                departments.forEach(dept => {
+                    const { fullyResolvedStaff } = computeWardResolved(dept);
+                    fullyResolvedStaff.forEach(s => {
+                        seq++;
+                        rows.push({
+                            'ลำดับ': seq,
+                            'หน่วยงาน': dept.name,
+                            'รหัสเงินเดือน': s[staffHeaders[1]] || '',
+                            'ชื่อ-สกุล': s.fullName,
+                            'ตำแหน่ง': s.staffPos || s[staffHeaders[6]] || '',
+                            'ค่าตัว(เดิม)': r2(s.isAutoCalculated ? s.computedOriginalAmt : s.originalAmt),
+                            'วันลา': s.leaveDays === '' ? '' : (parseFloat(s.leaveDays) || 0),
+                            'ประกันขั้นต่ำ': r2(s.minGuarantee),
+                            'แต้มที่ได้': r2(s.pointsEarned),
+                            'แต้มเกินขั้นต่ำ': r2(s.excessPoints),
+                            'จัดสรร 8%': r2(s.allocated8),
+                            '1%': r2(s.lc1Percent),
+                            'รวมรับสุทธิ': r2(s.totalReceived),
+                            'หมายเหตุ': s.remark || ''
+                        });
+                    });
+                });
+                return rows;
+            };
+
+            // ส่งออกเป็นไฟล์ Excel (.xlsx) ดาวน์โหลด — ข้อมูลหลังบ้านส่งส่วนกลางรายเดือน
+            const exportAllocationsXlsx = () => {
+                try {
+                    if (typeof XLSX === 'undefined') { setToastMessage('❌ ไลบรารี Excel ยังไม่พร้อม ลองรีเฟรชหน้าแล้วลองใหม่'); setTimeout(() => setToastMessage(''), 3500); return; }
+                    const rows = buildAllocationRows();
+                    if (rows.length === 0) { setToastMessage('❌ ยังไม่มีรายชื่อให้ส่งออก'); setTimeout(() => setToastMessage(''), 3000); return; }
+                    const headerKeys = Object.keys(rows[0]);
+                    const aoa = [
+                        ['ยอดจัดสรร P4P รายคน — กลุ่มการพยาบาล รพ.ศรีสังวรสุโขทัย'],
+                        [`เดือน ${currentPeriod.month} ${currentPeriod.year} · ส่งออกเมื่อ ${new Date().toLocaleString('th-TH')} · ${rows.length} รายชื่อ`],
+                        [],
+                        headerKeys,
+                        ...rows.map(r => headerKeys.map(k => r[k]))
+                    ];
+                    const ws = XLSX.utils.aoa_to_sheet(aoa);
+                    ws['!cols'] = headerKeys.map(k => ({ wch: /ชื่อ|หน่วยงาน|ตำแหน่ง|หมายเหตุ/.test(k) ? 22 : 12 }));
+                    const wb = XLSX.utils.book_new();
+                    XLSX.utils.book_append_sheet(wb, ws, 'ยอดจัดสรรรายคน');
+                    const mm = String(monthIdxTH(currentPeriod.month) + 1).padStart(2, '0');
+                    XLSX.writeFile(wb, `P4P_ยอดจัดสรรรายคน_${currentPeriod.year}-${mm}.xlsx`);
+                    setToastMessage(`⬇️ ส่งออก Excel ${rows.length} รายชื่อ (${periodLabelShort(currentPeriod)}) เรียบร้อย`);
+                    setTimeout(() => setToastMessage(''), 3800);
+                } catch (e) { setToastMessage('❌ ส่งออกไม่สำเร็จ: ' + e.message); setTimeout(() => setToastMessage(''), 4500); }
+            };
+
             const formatCurrency = (amount) => new Intl.NumberFormat('th-TH', { style: 'currency', currency: 'THB' }).format(amount);
             
             const handleTransactionSubmit = (e) => {
@@ -1547,6 +1672,9 @@
                                 ? <span className="flex items-center gap-1 text-[11px] font-extrabold text-orange-600 bg-orange-100 rounded-full px-2 py-1"><Unlock size={12} /> ปลดล็อกชั่วคราว</span>
                                 : <span className="text-[11px] font-bold text-emerald-600 bg-emerald-50 rounded-full px-2 py-1">กำลังทำงาน</span>)}
                         <div className="flex-1"></div>
+                        <button onClick={exportAllocationsXlsx} title="ส่งออกยอดจัดสรรรายคนทุกหน่วยเป็นไฟล์ Excel (ส่งส่วนกลาง)"
+                            className="flex items-center gap-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-lg px-3 py-1.5 shadow-sm transition">
+                            <span className="text-sm leading-none">⬇️</span> ส่งออกรายคน (Excel)</button>
                         {isPeriodLocked
                             ? <button onClick={() => unlockPeriod(currentPeriodKey)} className="flex items-center gap-1.5 text-xs font-bold text-amber-800 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg px-3 py-1.5 transition"><Unlock size={14} /> ปลดล็อกเพื่อแก้ไข</button>
                             : <>
