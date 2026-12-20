@@ -17,6 +17,7 @@
 var P4P_SPREADSHEET_ID = '1N-zsUJruW7F50CoUElf0YeFg9cVA2TU4ORFjpyljPJo';
 var SNAPSHOT_SHEET = 'ประวัติ P4P'; // แท็บเก็บสแน็ปช็อตรายเดือน (ปิดงวด) — สร้างให้อัตโนมัติถ้ายังไม่มี
 var BUDGET_LOG_SHEET = 'ประวัติบันทึกวงเงิน'; // แท็บ log วงเงินรายเดือน (ปุ่ม "บันทึกชีต") — สร้างให้อัตโนมัติถ้ายังไม่มี
+var ALLOC_HISTORY_SHEET = 'ยอดจัดสรรรายคน (ประวัติ)'; // แท็บเก็บยอดจัดสรรรายคนทุกเดือนแบบถาวร (ตอนปิดงวด) — เรียกดู/ค้นในชีตได้ตลอด
 
 /**
  * doGet — รองรับ action=get_month_budget (JSONP)
@@ -101,6 +102,31 @@ function saveBudgetLog_(data) {
   return { ok: true, month: data.month };
 }
 
+/**
+ * appendAllocationHistory_ — เก็บ "ยอดจัดสรรรายคน" ของงวดหนึ่งลงแท็บถาวร (ตอนปิดงวด)
+ * payload: { action:'append_allocation_history', periodKey, period, rows (JSON ของ array อ็อบเจกต์) }
+ * ถ้าปิดงวดซ้ำ จะลบแถวเดิมของงวดนั้นก่อนแล้วเขียนใหม่ (กันซ้ำ)
+ */
+function appendAllocationHistory_(data) {
+  var ss = SpreadsheetApp.openById(P4P_SPREADSHEET_ID);
+  var sh = ss.getSheetByName(ALLOC_HISTORY_SHEET);
+  var cols = ['periodKey', 'เดือน', 'ลำดับ', 'หน่วยงาน', 'รหัสเงินเดือน', 'ชื่อ-สกุล', 'ตำแหน่ง', 'ค่าตัว(เดิม)', 'วันลา', 'ประกันขั้นต่ำ', 'แต้มที่ได้', 'แต้มเกินขั้นต่ำ', 'จัดสรร 8%', '1%', 'รวมรับสุทธิ', 'หมายเหตุ', 'บันทึกเมื่อ'];
+  if (!sh) { sh = ss.insertSheet(ALLOC_HISTORY_SHEET); sh.appendRow(cols); }
+  var periodKey = String(data.periodKey || '');
+  var rows = [];
+  try { rows = JSON.parse(data.rows || '[]'); } catch (err) { rows = []; }
+  // ลบแถวเดิมของงวดนี้ (เผื่อปิดงวดซ้ำ) — ไล่จากล่างขึ้นบน
+  var vals = sh.getDataRange().getValues();
+  for (var i = vals.length - 1; i >= 1; i--) { if (String(vals[i][0]) === periodKey) sh.deleteRow(i + 1); }
+  var ts = new Date().toLocaleString('th-TH');
+  var out = rows.map(function (r) {
+    return [periodKey, data.period || '', r['ลำดับ'], r['หน่วยงาน'], r['รหัสเงินเดือน'], r['ชื่อ-สกุล'], r['ตำแหน่ง'],
+      r['ค่าตัว(เดิม)'], r['วันลา'], r['ประกันขั้นต่ำ'], r['แต้มที่ได้'], r['แต้มเกินขั้นต่ำ'], r['จัดสรร 8%'], r['1%'], r['รวมรับสุทธิ'], r['หมายเหตุ'], ts];
+  });
+  if (out.length) sh.getRange(sh.getLastRow() + 1, 1, out.length, cols.length).setValues(out);
+  return { ok: true, periodKey: periodKey, count: out.length };
+}
+
 /* ------------------------------------------------------------------
  * doPost — หน้าเว็บส่ง action มาบันทึกลงชีต
  * ถ้าโปรเจกต์ของคุณมี doPost อยู่แล้ว ให้ "รวม" เคส save_month_snapshot เข้าไป
@@ -119,6 +145,9 @@ function doPost(e) {
         break;
       case 'save_budget':
         out = saveBudgetLog_(data);
+        break;
+      case 'append_allocation_history':
+        out = appendAllocationHistory_(data);
         break;
       // case 'update_criteria': ... (โค้ดเดิมของคุณ)
       // case 'add_criteria':    ...

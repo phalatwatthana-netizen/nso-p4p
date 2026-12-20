@@ -1532,16 +1532,26 @@
                 const payload = { action: 'save_month_snapshot', periodKey: snap.periodKey, label: snap.label, timestamp: snap.timestamp, summary: JSON.stringify(snap.summary), data: JSON.stringify(snap.data) };
                 await fetch(APPS_SCRIPT_URL, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
             };
+            // ต่อท้าย "ยอดจัดสรรรายคน" ของงวดนี้ลงแท็บชีตถาวร (เรียกดูในชีตได้ตลอด) — เขียนทับงวดเดิมถ้าปิดงวดซ้ำ
+            const pushAllocationHistory = async (pkey) => {
+                const rows = buildAllocationRows();
+                if (!rows.length) return 0;
+                const payload = { action: 'append_allocation_history', periodKey: pkey, period: `${currentPeriod.month} ${currentPeriod.year}`, rows: JSON.stringify(rows) };
+                await fetch(APPS_SCRIPT_URL, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                return rows.length;
+            };
             const [isClosingPeriod, setIsClosingPeriod] = useState(false);
             const closeCurrentPeriod = async () => {
                 const pkey = currentPeriodKey;
                 setIsClosingPeriod(true);
+                let nRows = 0;
                 try {
                     try { await pushSnapshotToSheet(buildPeriodSnapshot(pkey)); } catch (e) { /* ชีตล้มเหลว — ยังล็อกในเครื่องได้ */ }
+                    try { nRows = await pushAllocationHistory(pkey); } catch (e) { /* ชีตล้มเหลว — snapshot ยังอยู่ */ }
                     setClosedPeriods(prev => prev.includes(pkey) ? prev : [...prev, pkey]);
                     setUnlockedPeriods(prev => prev.filter(k => k !== pkey));
-                    setToastMessage(`🔒 ปิดงวด ${periodLabelShort(currentPeriod)} แล้ว · สแน็ปช็อตขึ้นชีตเรียบร้อย`);
-                    setTimeout(() => setToastMessage(''), 3500);
+                    setToastMessage(`🔒 ปิดงวด ${periodLabelShort(currentPeriod)} แล้ว · เก็บประวัติขึ้นชีต (รายคน ${nRows} รายการ)`);
+                    setTimeout(() => setToastMessage(''), 4000);
                 } finally { setIsClosingPeriod(false); }
             };
             const unlockPeriod = (pkey) => { setUnlockedPeriods(prev => prev.includes(pkey) ? prev : [...prev, pkey]); setToastMessage('🔓 ปลดล็อกชั่วคราว — แก้ไขได้ กด "ปิดงวดอีกครั้ง" เพื่อล็อกและบันทึกใหม่'); setTimeout(() => setToastMessage(''), 3200); };
@@ -1680,7 +1690,7 @@
                             : <>
                                 <button onClick={() => { const next = new Date(); const tp = { year: new Date().getFullYear() + 543, month: MONTHS_FULL[next.getMonth()] }; if (window.confirm(`เริ่มเดือนใหม่ (${periodLabelShort(tp)})?\nจะยกโครงสร้างหน่วย+รายชื่อมา และล้างสถานะ/วันลา/จัดสรร ให้เริ่มใหม่`)) startNewMonth(tp); }}
                                     className="flex items-center gap-1.5 text-xs font-bold text-white mop-gradient hover:brightness-110 rounded-lg px-3 py-1.5 shadow-sm transition"><Plus size={14} /> เริ่มเดือนใหม่</button>
-                                <button onClick={() => { if (window.confirm(`ปิดงวด ${periodLabelShort(currentPeriod)}?\nระบบจะบันทึกสแน็ปช็อตขึ้น Google Sheet และล็อกเดือนนี้เป็นอ่านอย่างเดียว`)) closeCurrentPeriod(); }} disabled={isClosingPeriod}
+                                <button onClick={() => { if (window.confirm(`ปิดงวด ${periodLabelShort(currentPeriod)}?\nระบบจะเก็บประวัติขึ้น Google Sheet (snapshot + ยอดจัดสรรรายคน) และล็อกเดือนนี้เป็นอ่านอย่างเดียว`)) closeCurrentPeriod(); }} disabled={isClosingPeriod}
                                     className="flex items-center gap-1.5 text-xs font-bold text-white bg-amber-500 hover:bg-amber-400 rounded-lg px-3 py-1.5 shadow-sm transition disabled:opacity-60">
                                     {isClosingPeriod ? <RefreshCw size={14} className="animate-spin" /> : <Lock size={14} />} {isClosingPeriod ? 'กำลังปิดงวด…' : 'ปิดงวด'}</button>
                             </>}
