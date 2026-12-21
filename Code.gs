@@ -18,6 +18,7 @@ var P4P_SPREADSHEET_ID = '1N-zsUJruW7F50CoUElf0YeFg9cVA2TU4ORFjpyljPJo';
 var SNAPSHOT_SHEET = 'ประวัติ P4P'; // แท็บเก็บสแน็ปช็อตรายเดือน (ปิดงวด) — สร้างให้อัตโนมัติถ้ายังไม่มี
 var BUDGET_LOG_SHEET = 'ประวัติบันทึกวงเงิน'; // แท็บ log วงเงินรายเดือน (ปุ่ม "บันทึกชีต") — สร้างให้อัตโนมัติถ้ายังไม่มี
 var ALLOC_HISTORY_SHEET = 'ยอดจัดสรรรายคน (ประวัติ)'; // แท็บเก็บยอดจัดสรรรายคนทุกเดือนแบบถาวร (ตอนปิดงวด) — เรียกดู/ค้นในชีตได้ตลอด
+var SUMMARY_SHEET = 'สรุปวงเงินรายเดือน'; // แท็บสรุปวงเงิน 1 บรรทัด/เดือน (ตอนปิดงวด) — อัปเดตทับงวดเดิมถ้าปิดซ้ำ
 
 /**
  * doGet — รองรับ action=get_month_budget (JSONP)
@@ -127,6 +128,26 @@ function appendAllocationHistory_(data) {
   return { ok: true, periodKey: periodKey, count: out.length };
 }
 
+/**
+ * saveBudgetSummary_ — สรุปวงเงินของงวดหนึ่ง 1 บรรทัด ลงแท็บ "สรุปวงเงินรายเดือน"
+ * payload: { action:'save_budget_summary', periodKey, period, budget8, budget1, budget1Extra, totalBudget, allocated, remaining, staffCount, unitCount, timestamp }
+ * มีงวดเดิมอยู่แล้ว = อัปเดตแถวนั้น (1 บรรทัด/เดือน), ไม่มี = เพิ่มใหม่
+ */
+function saveBudgetSummary_(data) {
+  var ss = SpreadsheetApp.openById(P4P_SPREADSHEET_ID);
+  var sh = ss.getSheetByName(SUMMARY_SHEET);
+  var cols = ['periodKey', 'เดือน', 'วงเงิน 8%', 'วงเงิน 1%', '1% (เพิ่มเติม)', 'วงเงินรวม', 'จัดสรรไปแล้ว', 'คงเหลือ', 'จำนวนเจ้าหน้าที่', 'จำนวนหน่วย', 'บันทึกเมื่อ'];
+  if (!sh) { sh = ss.insertSheet(SUMMARY_SHEET); sh.appendRow(cols); }
+  var periodKey = String(data.periodKey || '');
+  var row = [periodKey, data.period || '', data.budget8 || '', data.budget1 || '', data.budget1Extra || '', data.totalBudget || '', data.allocated || '', data.remaining || '', data.staffCount || '', data.unitCount || '', data.timestamp || new Date().toLocaleString('th-TH')];
+  var vals = sh.getDataRange().getValues();
+  var found = -1;
+  for (var i = 1; i < vals.length; i++) { if (String(vals[i][0]) === periodKey) { found = i + 1; break; } }
+  if (found > 0) sh.getRange(found, 1, 1, row.length).setValues([row]);
+  else sh.appendRow(row);
+  return { ok: true, periodKey: periodKey, mode: found > 0 ? 'updated' : 'appended' };
+}
+
 /* ------------------------------------------------------------------
  * doPost — หน้าเว็บส่ง action มาบันทึกลงชีต
  * ถ้าโปรเจกต์ของคุณมี doPost อยู่แล้ว ให้ "รวม" เคส save_month_snapshot เข้าไป
@@ -148,6 +169,9 @@ function doPost(e) {
         break;
       case 'append_allocation_history':
         out = appendAllocationHistory_(data);
+        break;
+      case 'save_budget_summary':
+        out = saveBudgetSummary_(data);
         break;
       // case 'update_criteria': ... (โค้ดเดิมของคุณ)
       // case 'add_criteria':    ...

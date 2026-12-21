@@ -1548,6 +1548,16 @@
                 await fetch(APPS_SCRIPT_URL, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
                 return rows.length;
             };
+            // สรุปวงเงินของงวดนี้ 1 บรรทัดลงแท็บ "สรุปวงเงินรายเดือน" (อัปเดตทับงวดเดิมถ้าปิดงวดซ้ำ)
+            const pushBudgetSummary = async (pkey) => {
+                const payload = {
+                    action: 'save_budget_summary', periodKey: pkey, period: `${currentPeriod.month} ${currentPeriod.year}`,
+                    budget8: numBudget8.toFixed(2), budget1: computed1Percent.toFixed(2), budget1Extra: computed1PercentExtra.toFixed(2),
+                    totalBudget: totalGroupBudget.toFixed(2), allocated: totalAllocated.toFixed(2), remaining: remainingBudget.toFixed(2),
+                    staffCount: staffList.length, unitCount: departments.length, timestamp: new Date().toLocaleString('th-TH')
+                };
+                await fetch(APPS_SCRIPT_URL, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+            };
             const [isClosingPeriod, setIsClosingPeriod] = useState(false);
             const closeCurrentPeriod = async () => {
                 const pkey = currentPeriodKey;
@@ -1556,9 +1566,10 @@
                 try {
                     try { await pushSnapshotToSheet(buildPeriodSnapshot(pkey)); } catch (e) { /* ชีตล้มเหลว — ยังล็อกในเครื่องได้ */ }
                     try { nRows = await pushAllocationHistory(pkey); } catch (e) { /* ชีตล้มเหลว — snapshot ยังอยู่ */ }
+                    try { await pushBudgetSummary(pkey); } catch (e) { /* ชีตล้มเหลว — ข้ามได้ */ }
                     setClosedPeriods(prev => prev.includes(pkey) ? prev : [...prev, pkey]);
                     setUnlockedPeriods(prev => prev.filter(k => k !== pkey));
-                    setToastMessage(`🔒 ปิดงวด ${periodLabelShort(currentPeriod)} แล้ว · เก็บประวัติขึ้นชีต (รายคน ${nRows} รายการ)`);
+                    setToastMessage(`🔒 ปิดงวด ${periodLabelShort(currentPeriod)} แล้ว · เก็บประวัติขึ้นชีต (รายคน ${nRows} + สรุปวงเงิน)`);
                     setTimeout(() => setToastMessage(''), 4000);
                 } finally { setIsClosingPeriod(false); }
             };
